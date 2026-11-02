@@ -1,0 +1,3 @@
+base: base.yaml
+name: temporal_det
+code: {type: temporal}

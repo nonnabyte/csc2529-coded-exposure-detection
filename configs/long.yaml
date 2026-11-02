@@ -1,0 +1,4 @@
+base: base.yaml
+name: long
+code: {type: long}
+loss: {det: 0.0}

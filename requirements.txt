@@ -1,0 +1,11 @@
+# torch / torchvision are installed from the CUDA 12.8 index (see slurm/setup_env.sh):
+#   torch==2.11.0+cu128  torchvision==0.26.0+cu128
+numpy
+scipy
+pyyaml
+pytest
+tensorboard
+matplotlib
+tqdm
+pycocotools
+torchmetrics==1.9.0

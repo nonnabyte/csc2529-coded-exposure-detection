@@ -1,0 +1,4 @@
+base: base.yaml
+name: short
+code: {type: short}
+loss: {det: 0.0}

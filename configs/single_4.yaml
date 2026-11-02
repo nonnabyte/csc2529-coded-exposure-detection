@@ -1,0 +1,4 @@
+base: base.yaml
+name: single_4
+code: {type: single, length: 4}
+loss: {det: 0.0}

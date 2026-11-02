@@ -1,0 +1,42 @@
+# Shared settings. Run configs set `base: base.yaml` and override what differs.
+seed: 0
+data:
+  root: $DATA/nfs            # <root>/<seq>/240/<seq>/*.jpg
+  setting: pan               # pan (uniform lateral motion) | video (real 240 fps motion)
+  crop: 256
+  stride: 8                  # pan: use every 8th frame
+  max_skip: 4                # video: frame skip sampled in [1, max_skip]
+  batch_size: 8
+  workers: 8
+sim:
+  M: 16                      # time slots per captured frame
+  light: [1.0, 100.0]        # electrons per slot for a white pixel (log-uniform)
+  speed: [0.0, 32.0]         # pan: pixels of motion per frame (uniform)
+  sigma_read: 2.0            # read noise, electrons
+code:
+  type: temporal
+  init: random
+  init_open: 0.5
+  open_frac: [0.1, 1.0]      # penalty bounds on the open fraction; null disables
+  reg_weight: 1.0
+  lr: 1.0e-2                 # code logits start at +-0.5; must be able to cross 0
+decoder:
+  base: 32
+  depth: 4
+  lr: 2.0e-4
+detector:
+  arch: fasterrcnn_resnet50_fpn
+  min_size: 512
+  max_size: 1024
+  score_thr: 0.5
+  classes: null              # null = all COCO classes
+loss:
+  det: 1.0
+  recon: 1.0                 # lambda
+train:
+  steps: 50000
+  log_every: 50
+  val_every: 2000
+  val_batches: 25
+  ckpt_every: 1000
+  clip: 1.0

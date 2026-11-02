@@ -1,0 +1,4 @@
+base: base.yaml
+name: flutter
+code: {type: flutter, flutter_open: 0.6}
+loss: {det: 0.0}

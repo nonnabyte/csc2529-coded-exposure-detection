@@ -1,0 +1,3 @@
+base: base.yaml
+name: pixel_det
+code: {type: pixel, tile: 4}

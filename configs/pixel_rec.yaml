@@ -1,0 +1,4 @@
+base: base.yaml
+name: pixel_rec
+code: {type: pixel, tile: 4}
+loss: {det: 0.0}

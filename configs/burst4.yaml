@@ -1,0 +1,4 @@
+base: base.yaml
+name: burst4
+code: {type: burst, n: 4}
+loss: {det: 0.0}
