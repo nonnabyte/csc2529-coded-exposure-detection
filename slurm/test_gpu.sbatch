@@ -4,6 +4,7 @@
 #SBATCH -J csc2529-test
 #SBATCH -p gpunodes
 #SBATCH --gres=gpu:1
+#SBATCH --exclude=gpunode16      # its A4500 crashes on plain 7x7 convs (illegal memory access)
 #SBATCH -c 8
 #SBATCH --mem=32G
 #SBATCH -t 01:00:00

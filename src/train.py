@@ -249,7 +249,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--run_dir", default=None, help="default: $RUNS/<config name>")
-    ap.add_argument("--set", nargs="*", default=[], help="overrides, e.g. train.steps=100")
+    ap.add_argument("--set", nargs="*", default=[], action="extend", help="overrides, e.g. train.steps=100")
     ap.add_argument("--overfit", action="store_true", help="train on one fixed batch")
     args = ap.parse_args()
 

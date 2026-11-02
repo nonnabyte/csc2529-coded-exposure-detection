@@ -178,3 +178,13 @@ def test_detector_loss_gradient_reaches_images():
     assert not det.model.training
     labels = det.pseudo_label(img.detach(), score_thr=0.0)
     assert len(labels) == 2 and labels[0]["boxes"].shape[-1] == 4
+
+
+def test_split_is_balanced_disjoint_and_deterministic():
+    from src.data import make_split
+    seqs = [f"seq_{i}" for i in range(100)]
+    s = make_split(seqs)
+    assert [len(s[k]) for k in ("train", "val", "test")] == [80, 10, 10]
+    assert set(s["train"]) | set(s["val"]) | set(s["test"]) == set(seqs)
+    assert not set(s["val"]) & set(s["test"])
+    assert make_split(list(reversed(seqs))) == s

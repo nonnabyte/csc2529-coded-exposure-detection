@@ -7,11 +7,16 @@ Two motion settings (proposal, "Data"):
           (larger skip = faster motion).
 
 NFS layout (as unpacked): <root>/<seq>/240/<seq>/00001.jpg ...
-Sequences are split by name so no clip leaks between splits: every 10th
-sequence (sorted) is val, every 10th offset by 5 is test, the rest train.
+Sequences are split by name so no clip leaks between splits. The split is
+frozen in configs/nfs_split.json (python -m src.data <root> writes it): all
+sequences ranked by crc32 of their name, every 10th val, every 10th offset by
+5 test, the rest train (10 / 10 / 80 for the 100 NFS sequences).
 Labels are pseudo-labels from the frozen detector on the sharp middle frame.
 """
+import json
 import math
+import sys
+import zlib
 from pathlib import Path
 
 import torch
@@ -19,14 +24,32 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset
 from torchvision.io import ImageReadMode, decode_image, read_file
 
+SPLIT_FILE = Path(__file__).resolve().parents[1] / "configs" / "nfs_split.json"
+
+
+def available_sequences(root):
+    return sorted(p.name for p in Path(root).iterdir() if (p / "240" / p.name).is_dir())
+
+
+def make_split(seqs):
+    ranked = sorted(seqs, key=lambda s: zlib.crc32(s.encode()))
+    split = {"train": [], "val": [], "test": []}
+    for i, s in enumerate(ranked):
+        split["val" if i % 10 == 0 else "test" if i % 10 == 5 else "train"].append(s)
+    return {k: sorted(v) for k, v in split.items()}
+
 
 def nfs_sequences(root, split):
-    seqs = sorted(p.name for p in Path(root).iterdir() if (p / "240" / p.name).is_dir())
-    if not seqs:
+    have = set(available_sequences(root))
+    if not have:
         raise FileNotFoundError(f"no NFS sequences under {root}")
-    pick = {"val": lambda i: i % 10 == 0, "test": lambda i: i % 10 == 5,
-            "train": lambda i: i % 10 not in (0, 5)}[split]
-    return [s for i, s in enumerate(seqs) if pick(i)]
+    if not SPLIT_FILE.exists():
+        raise FileNotFoundError(f"{SPLIT_FILE} missing; run: python -m src.data {root}")
+    wanted = json.loads(SPLIT_FILE.read_text())[split]
+    missing = [s for s in wanted if s not in have]
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} {split} sequences missing under {root}: {missing[:5]}")
+    return wanted
 
 
 def nfs_frames(root, seq):
@@ -122,3 +145,9 @@ def sample_conditions(B, light_range, speed_range, device, generator=None):
     speed = speed_range[0] + (speed_range[1] - speed_range[0]) * u[1]
     angle = 2 * math.pi * u[2]
     return light, speed, angle
+
+
+if __name__ == "__main__":
+    split = make_split(available_sequences(sys.argv[1]))
+    SPLIT_FILE.write_text(json.dumps(split, indent=1) + "\n")
+    print({k: len(v) for k, v in split.items()}, "->", SPLIT_FILE)

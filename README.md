@@ -17,6 +17,7 @@ captures (short, long, tuned single exposure, burst, random flutter).
     src/detector.py   frozen Faster R-CNN: differentiable loss, pseudo-labels
     src/data.py       Need for Speed 240 fps: pan (uniform lateral motion) and real-motion clips
     src/train.py      training loop, checkpoint/resume, CSV logs, val PSNR + mAP@50
+    src/evaluate.py   light x speed grid on the test split: mAP@50 (by size), PSNR, SSIM
     configs/          base.yaml + one file per run
     tests/            CPU tests (shapes, STE gradients, noise statistics, motion, overfitting)
     slurm/            cluster setup and job scripts
@@ -45,6 +46,8 @@ Everything for this project lives under `/w/20261/mnonna/csc2529/`:
     sbatch slurm/test_gpu.sbatch
     # a training run (resumes and requeues itself)
     sbatch -J temporal_det slurm/train.sbatch configs/temporal_det.yaml
+    # every run in the proposal table + the eval grid once they finish
+    bash slurm/submit_pan.sh 0
 
 Locally: `python -m pytest -q tests` (CPU, no downloads).
 
@@ -52,7 +55,8 @@ Locally: `python -m pytest -q tests` (CPU, no downloads).
 
 Need for Speed (Kiani Galoogahi et al., ICCV 2017), 240 fps. The official host
 is unreachable, so `setup_env.sh` pulls a Hugging Face mirror with the same
-layout. Sequences are split by name (every 10th val, every 10th offset 5 test).
+layout. Sequences are split by name, frozen in `configs/nfs_split.json`
+(80 train / 10 val / 10 test; `python -m src.data $DATA/nfs` regenerates it).
 Boxes are pseudo-labels from the frozen detector on the sharp middle frame.
 
 ## Credits
