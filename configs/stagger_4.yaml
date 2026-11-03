@@ -1,0 +1,4 @@
+base: base.yaml
+name: stagger_4
+code: {type: stagger, tile: 4, length: 4, append_code: true}
+loss: {det: 0.0}

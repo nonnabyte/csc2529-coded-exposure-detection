@@ -1,0 +1,4 @@
+base: base.yaml
+name: temporal_mix
+code: {type: temporal}
+loss: {det: 0.1}

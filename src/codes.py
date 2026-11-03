@@ -5,6 +5,8 @@ module's `forward(H, W)` returns a float tensor [M, H, W] with values in {0, 1}.
 Temporal codes are constant over space; per-pixel codes are a k x k tile
 repeated over the image (a hardware-like constraint, as in Neural Sensors / L-SVPE).
 """
+import math
+
 import torch
 from torch import nn
 
@@ -34,21 +36,32 @@ def tile_code(c, H, W):
     return c.repeat(1, reps_h, reps_w)[:, :H, :W]
 
 
+def init_pattern(shape, init, init_open=0.5, init_len=4, g=None):
+    """Starting pattern of a learned code; shape (M, k, k)."""
+    M, k, _ = shape
+    if init == "random":
+        return (torch.rand(shape, generator=g) < init_open).float()
+    if init == "long":
+        return torch.ones(shape)
+    if init == "flutter":
+        seed = int(torch.randint(0, 2 ** 31, (), generator=g))
+        return random_flutter(M, init_open, seed)[:, None, None].expand(shape).clone()
+    if init == "stagger":
+        return stagger_pattern(M, k, init_len)
+    raise ValueError(f"unknown init {init!r}")
+
+
 class LearnedCode(nn.Module):
     """Learnable binary code. tile=None gives a temporal (global) code."""
 
     learnable = True
+    conditional = False
 
-    def __init__(self, M, tile=None, init="random", init_open=0.5, init_scale=0.5, seed=0):
+    def __init__(self, M, tile=None, init="random", init_open=0.5, init_scale=0.5, seed=0, init_len=4):
         super().__init__()
         shape = (M, 1, 1) if tile is None else (M, tile, tile)
         g = torch.Generator().manual_seed(seed)
-        if init == "random":
-            p = (torch.rand(shape, generator=g) < init_open).float()
-        elif init == "long":
-            p = torch.ones(shape)
-        else:
-            raise ValueError(f"unknown init {init!r}")
+        p = init_pattern(shape, init, init_open, init_len, g)
         # Small jitter so slots that start equal can still diverge.
         jitter = 0.05 * torch.randn(shape, generator=g)
         self.logits = nn.Parameter((2 * p - 1) * init_scale + jitter)
@@ -65,8 +78,58 @@ class LearnedCode(nn.Module):
         return binarize_ste(self.logits).mean()
 
 
+class ConditionalCode(nn.Module):
+    """A lookup table of learnable codes, one per (light, speed) bin, chosen per
+    sample from the capture conditions (light is what auto-exposure meters;
+    speed would come from ego-motion). Bins are uniform in log-light and speed.
+    forward(H, W, light, speed) -> [B, M, H, W]."""
+
+    learnable = True
+    conditional = True
+
+    def __init__(self, M, tile=None, light_bins=3, speed_bins=1, light_range=(1, 100),
+                 speed_range=(0, 32), init="random", init_open=0.5, init_scale=0.5, seed=0, init_len=4):
+        super().__init__()
+        k = 1 if tile is None else tile
+        self.nl, self.ns = light_bins, speed_bins
+        self.light_range, self.speed_range = tuple(light_range), tuple(speed_range)
+        g = torch.Generator().manual_seed(seed)
+        p = torch.stack([init_pattern((M, k, k), init, init_open, init_len, g)
+                         for _ in range(light_bins * speed_bins)])
+        jitter = 0.05 * torch.randn(p.shape, generator=g)
+        self.logits = nn.Parameter((2 * p - 1) * init_scale + jitter)     # [bins, M, k, k]
+
+    @staticmethod
+    def _bin(v, lo, hi, n):
+        return ((v - lo) / (hi - lo) * n).floor().long().clamp(0, n - 1)
+
+    def bin_index(self, light, speed=None):
+        lo, hi = math.log(self.light_range[0]), math.log(self.light_range[1])
+        i = self._bin(light.log(), lo, hi, self.nl)
+        if self.ns == 1:
+            return i
+        if speed is None:
+            raise ValueError("speed-conditioned code needs the speed of each sample")
+        return i * self.ns + self._bin(speed, *self.speed_range, self.ns)
+
+    def forward(self, H, W, light, speed=None):
+        c = binarize_ste(self.logits)[self.bin_index(light, speed)]       # [B, M, k, k]
+        B, M, kh, kw = c.shape
+        if kh == 1 and kw == 1:
+            return c.expand(B, M, H, W)
+        return c.repeat(1, 1, -(-H // kh), -(-W // kw))[..., :H, :W]
+
+    def pattern(self):
+        """[light_bins * speed_bins, M, k, k], light-major."""
+        return (self.logits.detach() >= 0).float()
+
+    def open_fraction(self):
+        return binarize_ste(self.logits).mean()
+
+
 class FixedCode(nn.Module):
     learnable = False
+    conditional = False
 
     def __init__(self, pattern):
         super().__init__()
@@ -104,20 +167,44 @@ def random_flutter(M, open_frac=0.6, seed=0):
     return p
 
 
+BAYER4 = torch.tensor([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
+
+
+def stagger_pattern(M, tile, length):
+    """Per-pixel staggered exposures: every pixel of the k x k tile opens one
+    window of `length` slots, start times spread over the frame in ordered-dither
+    order so neighbouring pixels sample different times. [M, k, k]."""
+    n = tile * tile
+    if tile == 4:
+        rank = BAYER4
+    else:
+        rank = torch.arange(n).view(tile, tile)
+    start = torch.round(rank.float() * (M - length) / max(n - 1, 1)).long()
+    t = torch.arange(M).view(M, 1, 1)
+    return ((t >= start) & (t < start + length)).float()
+
+
 def open_fraction_penalty(frac, lo, hi):
     """Quadratic penalty outside [lo, hi]; zero inside."""
     return torch.relu(lo - frac) ** 2 + torch.relu(frac - hi) ** 2
 
 
-def build_code(cfg, M):
-    """Code from a config dict. Burst capture is not a code; see capture.build_camera."""
+def build_code(cfg, M, sim=None):
+    """Code from a config dict. Burst capture is not a code; see capture.build_camera.
+    `sim` (light / speed ranges) is only needed by the conditional code."""
     kind = cfg["type"]
+    init = dict(init=cfg.get("init", "random"), init_open=cfg.get("init_open", 0.5),
+                seed=cfg.get("seed", 0), init_len=cfg.get("init_len", 4))
     if kind == "temporal":
-        return LearnedCode(M, None, cfg.get("init", "random"), cfg.get("init_open", 0.5),
-                           seed=cfg.get("seed", 0))
+        return LearnedCode(M, None, **init)
     if kind == "pixel":
-        return LearnedCode(M, cfg.get("tile", 4), cfg.get("init", "random"),
-                           cfg.get("init_open", 0.5), seed=cfg.get("seed", 0))
+        return LearnedCode(M, cfg.get("tile", 4), **init)
+    if kind == "conditional":
+        sim = sim or {}
+        return ConditionalCode(M, cfg.get("tile"), cfg.get("light_bins", 3), cfg.get("speed_bins", 1),
+                               sim.get("light", (1, 100)), sim.get("speed", (0, 32)), **init)
+    if kind == "stagger":
+        return FixedCode(stagger_pattern(M, cfg.get("tile", 4), cfg["length"]))
     if kind == "short":
         return FixedCode(single_exposure(M, 1))
     if kind == "long":

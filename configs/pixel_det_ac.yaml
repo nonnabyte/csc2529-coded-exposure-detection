@@ -1,0 +1,3 @@
+base: base.yaml
+name: pixel_det_ac
+code: {type: pixel, tile: 4, append_code: true}

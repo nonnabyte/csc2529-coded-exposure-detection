@@ -27,9 +27,13 @@ from .data import NFSPanFrames, pan_subframes
 from .detector import FrozenDetector
 from .evaluate import load_run
 
-LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec"]
+LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec",
+           # follow-ups: decoder sees the code, other inits, weaker det loss
+           "pixel_det_ac", "pixel_rec_ac", "pixel_det_stagger", "temporal_det_flinit", "temporal_mix",
+           # condition-adaptive codes (one code per light / light x speed bin)
+           "cond_light_det", "cond_light_rec", "cond_ls_det"]
 SINGLES = ["short", "single_2", "single_4", "single_8", "long"]   # 1, 2, 4, 8, 16 open slots
-ORDER = LEARNED + SINGLES + ["burst4", "flutter"]
+ORDER = LEARNED + SINGLES + ["burst4", "flutter", "stagger_4"]
 
 
 def read_grid(path):
@@ -56,8 +60,12 @@ def codes_of(seed_dir, runs):
         if not ckpt.exists():
             continue
         _, camera, _, _ = load_run(seed_dir / r, "cpu")
-        if hasattr(camera, "code"):
-            out[r] = camera.code.pattern().round().int().tolist()
+        code = getattr(camera, "code", None)
+        if code is not None and code.conditional:
+            for b, c in enumerate(code.pattern().round().int()):
+                out[f"{r}[L{b // code.ns}v{b % code.ns}]"] = c.tolist()
+        elif code is not None:
+            out[r] = code.pattern().round().int().tolist()
     return out
 
 
@@ -74,7 +82,7 @@ def code_string(c):
 
 
 def fig_codes(codes, path):
-    runs = [r for r in ORDER if r in codes]
+    runs = list(codes)
     rows = [np.array(codes[r]).reshape(len(codes[r]), -1).T for r in runs]   # [pixels, M]
     fig, axes = plt.subplots(len(runs), 1, figsize=(7, 0.45 * sum(max(1, len(x) ** 0.5) for x in rows) + 1),
                              gridspec_kw={"height_ratios": [max(1, len(x) ** 0.5) for x in rows]})
@@ -131,13 +139,26 @@ def fig_winner(mp, lights, speeds, path):
     plt.close(fig)
 
 
+def tuned_single(mp, per="cell"):
+    """Best single exposure per (light, speed) cell (oracle), or per light row
+    (auto-exposure: a camera can meter light but chooses before seeing motion)."""
+    s = np.stack([mp[r].mean(0) for r in SINGLES if r in mp])        # [singles, L, V]
+    if per == "cell":
+        return s.max(0)
+    best = s.mean(2).argmax(0)                                        # per light row
+    return np.stack([s[best[i], i] for i in range(s.shape[1])])
+
+
 def fig_gain(mp, lights, speeds, path):
     """Learned code minus the per-cell best single exposure (an oracle-tuned baseline)."""
-    singles = [r for r in SINGLES if r in mp]
-    tuned = np.stack([mp[r].mean(0) for r in singles]).max(0)
+    tuned = tuned_single(mp, "cell")
     learned = [r for r in LEARNED if r in mp]
-    fig, axes = plt.subplots(1, len(learned), figsize=(3.2 * len(learned), 3.2), squeeze=False)
-    for ax, r in zip(axes[0], learned):
+    cols = min(4, len(learned))
+    rows = -(-len(learned) // cols)
+    fig, axes = plt.subplots(rows, cols, figsize=(3.2 * cols, 3.2 * rows), squeeze=False)
+    for ax in axes.flat[len(learned):]:
+        ax.axis("off")
+    for ax, r in zip(axes.flat, learned):
         d = mp[r].mean(0) - tuned
         im = ax.imshow(d, cmap="RdBu", vmin=-0.15, vmax=0.15, origin="lower")
         for i in range(len(lights)):
@@ -147,8 +168,9 @@ def fig_gain(mp, lights, speeds, path):
         ax.set_yticks(range(len(lights)), [f"{l:g}" for l in lights])
         ax.set_title(r, fontsize=9)
         ax.set_xlabel("speed")
-    axes[0, 0].set_ylabel("light")
-    fig.colorbar(im, ax=axes[0].tolist(), shrink=0.8, label="mAP@50 - best single exposure")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("light")
+    fig.colorbar(im, ax=axes.ravel().tolist(), shrink=0.8, label="mAP@50 - best single exposure")
     fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
@@ -185,7 +207,7 @@ def fig_examples(seed_dir, runs, conds, path, n_candidates=24):
         for j, r in enumerate(runs, 1):
             _, camera, decoder, _ = models[r]
             torch.manual_seed(c)
-            y = camera(sub, torch.tensor([light]), noise="poisson")
+            y = camera(sub, torch.tensor([light]), noise="poisson", speed=torch.tensor([speed]))
             recon = decoder(y).clamp(0, 1)
             p = det.predict(recon)[0]
             keep = p["scores"] >= dt["score_thr"]
@@ -209,10 +231,15 @@ def summary(mp, ps, lights, speeds, codes, seeds, path):
              "Grid mean over light {} x speed {} (test split, Poisson noise). "
              "mean +- std over seeds.".format([f"{l:g}" for l in lights], [f"{v:g}" for v in speeds]), "",
              "| run | mAP@50 | PSNR (dB) | code (seed 0) |", "|---|---|---|---|"]
+    c0 = codes.get(str(seeds[0]), {})
     for r in sorted(runs, key=lambda r: -mean(mp[r]).mean()):
         m, p = mean(mp[r]), mean(ps[r])
-        code = code_string(codes[str(seeds[0])][r]) if r in codes.get(str(seeds[0]), {}) else "-"
+        code = (code_string(c0[r]) if r in c0 else
+                f"{sum(k.startswith(r + '[') for k in c0)} bins, see codes.json" if any(k.startswith(r + "[") for k in c0)
+                else "-")
         lines.append(f"| {r} | {m.mean():.3f} +- {m.std():.3f} | {p.mean():.2f} +- {p.std():.2f} | `{code}` |")
+    for name, per in (("auto-exposure single (best per light)", "light"), ("oracle single (best per cell)", "cell")):
+        lines.append(f"| *{name}* | {tuned_single(mp, per).mean():.3f} | | |")
     stackm = np.stack([mp[r].mean(0) for r in runs])
     lines += ["", "Best run per cell (rows light, cols speed " + str([f"{v:g}" for v in speeds]) + "):", "",
               "| light | " + " | ".join(f"v={v:g}" for v in speeds) + " |",

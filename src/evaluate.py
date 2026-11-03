@@ -30,7 +30,7 @@ SPEEDS = [0.0, 8.0, 16.0, 24.0, 32.0]        # pixels of motion per frame
 def load_run(run_dir, device):
     s = torch.load(Path(run_dir) / "ckpt_last.pt", map_location=device, weights_only=False)
     cfg = s["cfg"]
-    camera = build_camera(cfg["code"], cfg["sim"]["M"], cfg["sim"]["sigma_read"]).to(device)
+    camera = build_camera(cfg["code"], cfg["sim"]["M"], cfg["sim"]["sigma_read"], cfg["sim"]).to(device)
     dc = cfg["decoder"]
     decoder = UNet(camera.in_channels, 3, dc["base"], dc["depth"]).to(device)
     camera.load_state_dict(s["camera"])
@@ -64,8 +64,9 @@ def eval_cell(camera, decoder, detector, batches, M, crop, light, speed, device,
     for raw, angle, labels in batches:
         raw, angle = raw.to(device), angle.to(device)
         B = raw.shape[0]
-        sub, target = pan_subframes(raw, torch.full((B,), speed, device=device), angle, M, crop)
-        y = camera(sub, torch.full((B,), light, device=device), noise="poisson")
+        v = torch.full((B,), speed, device=device)
+        sub, target = pan_subframes(raw, v, angle, M, crop)
+        y = camera(sub, torch.full((B,), light, device=device), noise="poisson", speed=v)
         recon = decoder(y).clamp(0, 1)
         preds = [{k: v.cpu() for k, v in d.items()} for d in detector.predict(recon)]
         metric.update(preds, labels)

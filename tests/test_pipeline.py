@@ -6,8 +6,9 @@ import torch
 import torch.nn.functional as F
 
 from src.capture import BurstCamera, CodedCamera, add_noise, build_camera, srgb_to_linear
-from src.codes import (FixedCode, LearnedCode, binarize_ste, build_code, open_fraction_penalty,
-                       random_flutter, single_exposure, tile_code)
+from src.codes import (ConditionalCode, FixedCode, LearnedCode, binarize_ste, build_code,
+                       open_fraction_penalty, random_flutter, single_exposure, stagger_pattern,
+                       tile_code)
 from src.data import pan_subframes, sample_conditions
 from src.decoder import UNet
 
@@ -89,6 +90,50 @@ def test_append_code_channels():
     cam = build_camera({"type": "pixel", "tile": 4, "append_code": True}, M, 2.0)
     y = cam(torch.rand(1, M, 3, 8, 8), torch.tensor([5.0]))
     assert y.shape == (1, 3 + M, 8, 8) == (1, cam.in_channels, 8, 8)
+
+
+def test_stagger_pattern_one_window_per_pixel():
+    p = stagger_pattern(16, 4, 4)
+    assert p.shape == (16, 4, 4)
+    assert (p.sum(0) == 4).all()                                      # every pixel open 4 slots
+    first = (p.cumsum(0) == 0).sum(0)                                 # first open slot
+    assert first.min() == 0 and first.max() == 12                     # starts span the frame
+    assert len(first.unique()) > 8
+    assert (first[0, 0] != first[0, 1]) and (first[0, 0] != first[1, 0])   # neighbours differ
+
+
+def test_learned_code_inits():
+    assert (LearnedCode(M, 4, init="stagger").pattern() == stagger_pattern(M, 4, 4)).all()
+    fl = LearnedCode(M, None, init="flutter", init_open=0.6).pattern().flatten()
+    assert fl.sum() == round(0.6 * M)
+    # default random init unchanged by the refactor (same generator draws)
+    g = torch.Generator().manual_seed(0)
+    p = (torch.rand((M, 1, 1), generator=g) < 0.5).float()
+    assert (LearnedCode(M).pattern() == p).all()
+
+
+def test_conditional_code_bins_and_capture():
+    code = ConditionalCode(M, None, light_bins=3, speed_bins=2, light_range=(1, 100), speed_range=(0, 32))
+    light = torch.tensor([1.0, 4.0, 30.0, 100.0])
+    speed = torch.tensor([0.0, 31.0, 10.0, 32.0])
+    assert code.bin_index(light, speed).tolist() == [0, 1, 4, 5]
+    c = code(6, 6, light, speed)
+    assert c.shape == (4, M, 6, 6)
+    assert torch.equal(c[2, :, 0, 0], code.pattern()[4].flatten())
+    # per-sample code inside the camera: white static scene still normalizes to 1
+    cam = CodedCamera(code, M, sigma_read=0.0, append_code=True)
+    y = cam(torch.ones(4, M, 3, 6, 6), light, noise="none", speed=speed)
+    assert torch.allclose(y[:, :3], torch.ones(4, 3, 6, 6)) and y.shape[1] == 3 + M
+    # gradient reaches only the bins that were used
+    cam(torch.rand(4, M, 3, 6, 6), light, speed=speed).sum().backward()
+    used = code.logits.grad.flatten(1).abs().sum(1) > 0
+    assert used.tolist() == [True, True, False, False, True, True]
+
+
+def test_conditional_code_light_only_tiled():
+    code = build_code({"type": "conditional", "tile": 4, "light_bins": 3}, M, {"light": [1, 100]})
+    c = code(8, 8, torch.tensor([2.0, 50.0]))
+    assert c.shape == (2, M, 8, 8) and torch.equal(c[:, :, :4, :4], c[:, :, 4:, 4:])
 
 
 def test_burst_pays_read_noise_n_times():

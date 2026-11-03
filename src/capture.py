@@ -42,18 +42,22 @@ class CodedCamera(nn.Module):
         self.append_code = append_code
         self.in_channels = 3 + (M if append_code else 0)
 
-    def forward(self, x, light, noise="gaussian", normalize=True):
-        """x: [B, M, 3, H, W] sRGB sub-frames; light: [B] electrons per slot."""
+    def forward(self, x, light, noise="gaussian", normalize=True, speed=None):
+        """x: [B, M, 3, H, W] sRGB sub-frames; light: [B] electrons per slot;
+        speed: [B] px / frame, only read by a conditional code."""
         B, M, _, H, W = x.shape
         assert M == self.M, f"expected {self.M} sub-frames, got {M}"
-        c = self.code(H, W)                                   # [M, H, W]
+        if self.code.conditional:
+            c = self.code(H, W, light, speed)                 # [B, M, H, W]
+        else:
+            c = self.code(H, W).unsqueeze(0).expand(B, -1, -1, -1)
         L = light.view(B, 1, 1, 1)
-        rate = L * torch.einsum("bmchw,mhw->bchw", srgb_to_linear(x), c)
+        rate = L * torch.einsum("bmchw,bmhw->bchw", srgb_to_linear(x), c)
         y = add_noise(rate, self.sigma_read, noise)
         if normalize:
-            y = y / (L * c.sum(0).clamp_min(1))
+            y = y / (L * c.sum(1, keepdim=True).clamp_min(1))
         if self.append_code:
-            y = torch.cat([y, c.unsqueeze(0).expand(B, -1, -1, -1)], 1)
+            y = torch.cat([y, c], 1)
         return y
 
 
@@ -68,7 +72,7 @@ class BurstCamera(nn.Module):
         self.n, self.M, self.sigma_read = n, M, sigma_read
         self.in_channels = 3 * n
 
-    def forward(self, x, light, noise="gaussian", normalize=True):
+    def forward(self, x, light, noise="gaussian", normalize=True, speed=None):
         B, M, C, H, W = x.shape
         L = light.view(B, 1, 1, 1, 1)
         rate = L * srgb_to_linear(x).view(B, self.n, M // self.n, C, H, W).sum(2)
@@ -78,7 +82,7 @@ class BurstCamera(nn.Module):
         return y.reshape(B, self.n * C, H, W)
 
 
-def build_camera(cfg, M, sigma_read):
+def build_camera(cfg, M, sigma_read, sim=None):
     if cfg["type"] == "burst":
         return BurstCamera(cfg["n"], M, sigma_read)
-    return CodedCamera(build_code(cfg, M), M, sigma_read, cfg.get("append_code", False))
+    return CodedCamera(build_code(cfg, M, sim), M, sigma_read, cfg.get("append_code", False))

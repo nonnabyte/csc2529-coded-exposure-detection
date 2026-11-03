@@ -1,0 +1,4 @@
+base: base.yaml
+name: cond_light_rec
+code: {type: conditional, light_bins: 3}
+loss: {det: 0.0}

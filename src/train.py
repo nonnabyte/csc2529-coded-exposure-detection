@@ -72,7 +72,8 @@ def make_loader(cfg, split, shuffle):
 
 
 def make_batch(raw, cfg, device, generator=None):
-    """raw loader batch -> (sub-frames [B,M,3,S,S], sharp target, light [B])."""
+    """raw loader batch -> (sub-frames [B,M,3,S,S], sharp target, light [B], speed [B]);
+    speed is None for real-motion clips."""
     sim = cfg["sim"]
     raw = raw.to(device, non_blocking=True)
     B = raw.shape[0]
@@ -80,8 +81,8 @@ def make_batch(raw, cfg, device, generator=None):
     if cfg["data"]["setting"] == "pan":
         sub, target = pan_subframes(raw, speed, angle, sim["M"], cfg["data"]["crop"])
     else:
-        sub, target = raw, raw[:, sim["M"] // 2]
-    return sub, target, light
+        sub, target, speed = raw, raw[:, sim["M"] // 2], None
+    return sub, target, light, speed
 
 
 def psnr(x, y):
@@ -99,7 +100,7 @@ class Trainer:
         torch.backends.cudnn.allow_tf32 = True
 
         sim, L = cfg["sim"], cfg["loss"]
-        self.camera = build_camera(cfg["code"], sim["M"], sim["sigma_read"]).to(self.dev)
+        self.camera = build_camera(cfg["code"], sim["M"], sim["sigma_read"], sim).to(self.dev)
         dc = cfg["decoder"]
         self.decoder = UNet(self.camera.in_channels, 3, dc["base"], dc["depth"]).to(self.dev)
         dt = cfg["detector"]
@@ -138,8 +139,8 @@ class Trainer:
         print(f"resumed from {path} at step {self.step}", flush=True)
 
     # -- one optimisation step ------------------------------------------------
-    def losses(self, sub, target, light, targets, noise="gaussian"):
-        y = self.camera(sub, light, noise=noise)
+    def losses(self, sub, target, light, speed, targets, noise="gaussian"):
+        y = self.camera(sub, light, noise=noise, speed=speed)
         recon = self.decoder(y)
         terms = {"recon": F.l1_loss(recon, target)}
         total = self.w_rec * terms["recon"]
@@ -156,9 +157,9 @@ class Trainer:
         terms["loss"] = total
         return total, terms, recon
 
-    def train_step(self, sub, target, light, targets):
+    def train_step(self, sub, target, light, speed, targets):
         self.camera.train(); self.decoder.train()
-        total, terms, recon = self.losses(sub, target, light, targets)
+        total, terms, recon = self.losses(sub, target, light, speed, targets)
         self.opt.zero_grad(set_to_none=True)
         total.backward()
         torch.nn.utils.clip_grad_norm_(self.decoder.parameters(), self.cfg["train"].get("clip", 1.0))
@@ -183,8 +184,8 @@ class Trainer:
         for i, raw in enumerate(loader):
             if i >= n_batches:
                 break
-            sub, target, light = make_batch(raw, self.cfg, self.dev, g)
-            recon = self.decoder(self.camera(sub, light, noise="poisson")).clamp(0, 1)
+            sub, target, light, speed = make_batch(raw, self.cfg, self.dev, g)
+            recon = self.decoder(self.camera(sub, light, noise="poisson", speed=speed)).clamp(0, 1)
             psnrs.append(float(psnr(recon, target)))
             metric.update([{k: v.cpu() for k, v in d.items()} for d in self.detector.predict(recon)],
                           [{k: v.cpu() for k, v in d.items()} for d in self.labels(target)])
@@ -206,12 +207,12 @@ class Trainer:
         t0 = time.time()
         while self.step < tc["steps"] and not self.stop:
             if overfit:
-                sub, target, light = fixed
+                sub, target, light, speed = fixed
                 targets = fixed_targets
             else:
-                sub, target, light = make_batch(next(batches), self.cfg, self.dev)
+                sub, target, light, speed = make_batch(next(batches), self.cfg, self.dev)
                 targets = self.labels(target) if self.w_det > 0 else None
-            row = self.train_step(sub, target, light, targets)
+            row = self.train_step(sub, target, light, speed, targets)
             self.step += 1
             if self.step % tc["log_every"] == 0 or self.step == 1:
                 row.update(step=self.step, sec=round(time.time() - t0, 1))
