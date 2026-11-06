@@ -1,9 +1,14 @@
 """Train an exposure code + U-Net decoder against a frozen detector.
 
-    python -m src.train --config configs/temporal_det.yaml [--set train.steps=100 ...]
-    python -m src.train --config configs/temporal_det.yaml --overfit   # Week-1 gate
+    python -m src.train --config configs/A/J30_temporal_det.yaml [--set train.steps=100 ...]
+    python -m src.train --config ... --overfit        # fit one fixed batch (pipeline check)
 
 Loss = w_det * L_det + w_rec * L1(recon, sharp middle frame) + w_reg * open-fraction penalty.
+Each Setting-A run has one light level J (EXPERIMENT_PLAN, Sec. 6); speeds and
+directions are sampled per image. The code is held fixed for the first
+`train.code_warmup` steps so the decoder can adapt before the code moves
+(DCE / Hu staged training, shortened). `code.freeze` + `code.init_from` retrain a
+decoder behind a code taken from another run (RQ2 code-only comparison).
 Resumes from <run_dir>/ckpt_last.pt if present; on SIGUSR1/SIGTERM it saves and
 exits so the sbatch wrapper can requeue.
 """
@@ -18,11 +23,12 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 import yaml
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
-from .capture import build_camera
+from .capture import build_camera, expose, srgb_to_linear
 from .codes import open_fraction_penalty
-from .data import NFSClips, NFSPanFrames, pan_subframes, sample_conditions
+from .data import (BDDFrames, NFSClips, NFSPanFrames, collate_targets, pan_subframes,
+                   sample_conditions)
 from .decoder import UNet
 from .detector import FrozenDetector
 
@@ -58,36 +64,65 @@ def infinite(loader):
         yield from loader
 
 
-def make_loader(cfg, split, shuffle):
+def light(sim):
+    """Light setting: J (Setting A) or the pilot's per-slot `light` range."""
+    return sim["J"] if "J" in sim else sim["light"]
+
+
+def make_dataset(cfg, split):
     d, sim = cfg["data"], cfg["sim"]
+    if d["setting"] == "bdd":
+        return BDDFrames(d["root"], split)
     if d["setting"] == "pan":
         margin = math.ceil(sim["speed"][1] / 2) + 2
-        ds = NFSPanFrames(d["root"], split, d["crop"], margin, d.get("stride", 8))
-    elif d["setting"] == "video":
-        ds = NFSClips(d["root"], split, sim["M"], d["crop"], d.get("max_skip", 4))
-    else:
-        raise ValueError(f"unknown setting {d['setting']!r}")
-    return DataLoader(ds, d["batch_size"], shuffle=shuffle, num_workers=d.get("workers", 4),
-                      drop_last=shuffle, pin_memory=True, persistent_workers=shuffle)
+        return NFSPanFrames(d["root"], split, d["crop"], margin, d.get("stride", 8))
+    if d["setting"] == "video":
+        return NFSClips(d["root"], split, sim["M"], d["crop"], d.get("max_skip", 4))
+    raise ValueError(f"unknown setting {d['setting']!r}")
 
 
-def make_batch(raw, cfg, device, generator=None):
-    """raw loader batch -> (sub-frames [B,M,3,S,S], sharp target, light [B], speed [B]);
-    speed is None for real-motion clips."""
-    sim = cfg["sim"]
+def make_loader(cfg, split, shuffle, dataset=None):
+    d = cfg["data"]
+    ds = dataset if dataset is not None else make_dataset(cfg, split)
+    workers = d.get("workers", 4)
+    return DataLoader(ds, d["batch_size"], shuffle=shuffle, num_workers=workers,
+                      drop_last=shuffle, pin_memory=True, persistent_workers=shuffle and workers > 0,
+                      collate_fn=collate_targets if d["setting"] == "bdd" else None)
+
+
+def make_batch(raw, cfg, device, generator=None, speed=None):
+    """Loader batch -> (sub-frames [B,M,3,H,W] linear with full-open mean 1,
+    sharp sRGB target, J [B], speed [B] or None, real targets or None).
+    `speed` (a float) overrides the sampled speed (fixed-speed evaluation)."""
+    sim, setting = cfg["sim"], cfg["data"]["setting"]
+    targets = None
+    if setting == "bdd":
+        raw, targets = raw
+        targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
     raw = raw.to(device, non_blocking=True)
     B = raw.shape[0]
-    light, speed, angle = sample_conditions(B, sim["light"], sim["speed"], device, generator)
-    if cfg["data"]["setting"] == "pan":
-        sub, target = pan_subframes(raw, speed, angle, sim["M"], cfg["data"]["crop"])
+    J, v, angle = sample_conditions(B, light(sim), sim["speed"], device, generator)
+    if speed is not None:
+        v = torch.full_like(v, float(speed))
+    if setting == "video":
+        lin = srgb_to_linear(raw)
+        sub, tgt, v = lin, lin[:, sim["M"] // 2], None
     else:
-        sub, target, speed = raw, raw[:, sim["M"] // 2], None
-    return sub, target, light, speed
+        size = tuple(raw.shape[-2:]) if setting == "bdd" else cfg["data"]["crop"]
+        sub, tgt = pan_subframes(srgb_to_linear(raw), v, angle, sim["M"], size)
+    sub, target = expose(sub, tgt)
+    return sub, target, J, v, targets
 
 
 def psnr(x, y):
     mse = F.mse_loss(x.clamp(0, 1), y, reduction="none").flatten(1).mean(1)
     return (-10 * torch.log10(mse.clamp_min(1e-10))).mean()
+
+
+def build_detector(cfg):
+    dt = cfg["detector"]
+    return FrozenDetector(dt["arch"], dt.get("pretrained", True), dt["min_size"], dt["max_size"],
+                          dt.get("classes"))
 
 
 class Trainer:
@@ -99,18 +134,23 @@ class Trainer:
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
-        sim, L = cfg["sim"], cfg["loss"]
-        self.camera = build_camera(cfg["code"], sim["M"], sim["sigma_read"], sim).to(self.dev)
+        sim, L, oc = cfg["sim"], cfg["loss"], cfg["code"]
+        self.camera = build_camera(oc, sim["M"], sim["sigma_read"], sim).to(self.dev)
         dc = cfg["decoder"]
         self.decoder = UNet(self.camera.in_channels, 3, dc["base"], dc["depth"]).to(self.dev)
-        dt = cfg["detector"]
-        self.detector = FrozenDetector(dt["arch"], dt.get("pretrained", True),
-                                       dt["min_size"], dt["max_size"]).to(self.dev)
+        self.detector = build_detector(cfg).to(self.dev)
 
-        groups = [{"params": self.decoder.parameters(), "lr": dc["lr"]}]
         self.code = getattr(self.camera, "code", None)
-        if self.code is not None and self.code.learnable:
-            groups.append({"params": self.code.parameters(), "lr": cfg["code"]["lr"]})
+        if oc.get("init_from"):
+            src = torch.load(os.path.expandvars(oc["init_from"]), map_location=self.dev, weights_only=False)
+            self.code.load_state_dict({k[len("code."):]: v for k, v in src["camera"].items()
+                                       if k.startswith("code.")})
+        self.learn_code = self.code is not None and self.code.learnable and not oc.get("freeze", False)
+        groups = [{"params": self.decoder.parameters(), "lr": dc["lr"]}]
+        if self.learn_code:
+            groups.append({"params": self.code.parameters(), "lr": oc["lr"]})
+        elif self.code is not None:
+            self.code.requires_grad_(False)
         self.opt = torch.optim.Adam(groups)
         self.w_det, self.w_rec = L["det"], L["recon"]
         self.step = 0
@@ -139,8 +179,8 @@ class Trainer:
         print(f"resumed from {path} at step {self.step}", flush=True)
 
     # -- one optimisation step ------------------------------------------------
-    def losses(self, sub, target, light, speed, targets, noise="gaussian"):
-        y = self.camera(sub, light, noise=noise, speed=speed)
+    def losses(self, sub, target, J, speed, targets, noise="gaussian"):
+        y = self.camera(sub, J, noise=noise, speed=speed)
         recon = self.decoder(y)
         terms = {"recon": F.l1_loss(recon, target)}
         total = self.w_rec * terms["recon"]
@@ -150,16 +190,19 @@ class Trainer:
             terms.update(parts)
             total = total + self.w_det * det
         oc = self.cfg["code"]
-        if self.code is not None and self.code.learnable and oc.get("open_frac"):
+        if self.learn_code and oc.get("open_frac"):
             reg = open_fraction_penalty(self.code.open_fraction(), *oc["open_frac"])
             terms["reg"] = reg
             total = total + oc.get("reg_weight", 1.0) * reg
         terms["loss"] = total
         return total, terms, recon
 
-    def train_step(self, sub, target, light, speed, targets):
+    def train_step(self, sub, target, J, speed, targets):
         self.camera.train(); self.decoder.train()
-        total, terms, recon = self.losses(sub, target, light, speed, targets)
+        if self.learn_code:   # code held fixed during the decoder warm-up
+            warm = self.step < self.cfg["train"].get("code_warmup", 0)
+            self.opt.param_groups[1]["lr"] = 0.0 if warm else self.cfg["code"]["lr"]
+        total, terms, recon = self.losses(sub, target, J, speed, targets)
         self.opt.zero_grad(set_to_none=True)
         total.backward()
         torch.nn.utils.clip_grad_norm_(self.decoder.parameters(), self.cfg["train"].get("clip", 1.0))
@@ -169,50 +212,62 @@ class Trainer:
             terms["open_frac"] = self.code.open_fraction().detach()
         return {k: float(v.detach()) for k, v in terms.items()}
 
-    def labels(self, target):
+    def labels(self, target, targets=None):
+        """Real boxes when the data has them (BDD), else pseudo-labels on the sharp frame."""
+        if targets is not None:
+            return targets
         dt = self.cfg["detector"]
-        return self.detector.pseudo_label(target, dt["score_thr"], dt.get("classes"))
+        return self.detector.pseudo_label(target, dt["score_thr"])
 
     # -- validation -----------------------------------------------------------
     @torch.no_grad()
-    def validate(self, loader, n_batches):
+    def validate(self, loader):
+        """Fixed images, directions and noise at the run's light and fixed speeds."""
         from torchmetrics.detection import MeanAveragePrecision
         self.camera.eval(); self.decoder.eval()
-        g = torch.Generator(device=self.dev).manual_seed(1234)   # same conditions every time
-        metric = MeanAveragePrecision(iou_thresholds=[0.5])
-        psnrs = []
-        for i, raw in enumerate(loader):
-            if i >= n_batches:
-                break
-            sub, target, light, speed = make_batch(raw, self.cfg, self.dev, g)
-            recon = self.decoder(self.camera(sub, light, noise="poisson", speed=speed)).clamp(0, 1)
-            psnrs.append(float(psnr(recon, target)))
-            metric.update([{k: v.cpu() for k, v in d.items()} for d in self.detector.predict(recon)],
-                          [{k: v.cpu() for k, v in d.items()} for d in self.labels(target)])
-        m = metric.compute()
-        return {"val_psnr": sum(psnrs) / len(psnrs), "val_map50": float(m["map_50"])}
+        row = {}
+        for v in self.cfg["train"].get("val_speeds", [0.0, 10.0]):
+            g = torch.Generator(device=self.dev).manual_seed(1234)
+            torch.manual_seed(1234)
+            metric = MeanAveragePrecision(iou_thresholds=[0.5])
+            psnrs = []
+            for raw in loader:
+                sub, target, J, speed, targets = make_batch(raw, self.cfg, self.dev, g, speed=v)
+                recon = self.decoder(self.camera(sub, J, noise="poisson", speed=speed)).clamp(0, 1)
+                psnrs.append(float(psnr(recon, target)))
+                metric.update([{k: x.cpu() for k, x in d.items()} for d in self.detector.predict(recon)],
+                              [{k: x.cpu() for k, x in d.items()} for d in self.labels(target, targets)])
+            row[f"psnr_v{v:g}"] = sum(psnrs) / len(psnrs)
+            row[f"map50_v{v:g}"] = float(metric.compute()["map_50"])
+        torch.manual_seed(self.cfg.get("seed", 0) + self.step)
+        return row
 
     # -- main loops -------------------------------------------------------------
     def fit(self, overfit=False):
         tc = self.cfg["train"]
         train_loader = make_loader(self.cfg, "train", shuffle=True)
-        val_loader = None if overfit else make_loader(self.cfg, "val", shuffle=False)
+        val_loader = None
+        if not overfit:
+            val_ds = make_dataset(self.cfg, "val")
+            n_val = min(tc.get("val_images", 100), len(val_ds))
+            val_loader = make_loader(self.cfg, "val", shuffle=False, dataset=Subset(val_ds, range(n_val)))
         batches = infinite(train_loader)
         log = CSVLog(self.run_dir / ("overfit.csv" if overfit else "log.csv"))
         if overfit:
             fixed = make_batch(next(batches), self.cfg, self.dev)
-            fixed_targets = self.labels(fixed[1])
+            fixed_targets = self.labels(fixed[1], fixed[4])
             n = sum(len(t["boxes"]) for t in fixed_targets)
-            print(f"overfit batch: {fixed[0].shape[0]} images, {n} pseudo-label boxes", flush=True)
+            print(f"overfit batch: {fixed[0].shape[0]} images, {n} boxes", flush=True)
+        keep = set(tc.get("keep_ckpts", ()))
         t0 = time.time()
         while self.step < tc["steps"] and not self.stop:
             if overfit:
-                sub, target, light, speed = fixed
+                sub, target, J, speed, _ = fixed
                 targets = fixed_targets
             else:
-                sub, target, light, speed = make_batch(next(batches), self.cfg, self.dev)
-                targets = self.labels(target) if self.w_det > 0 else None
-            row = self.train_step(sub, target, light, speed, targets)
+                sub, target, J, speed, targets = make_batch(next(batches), self.cfg, self.dev)
+                targets = self.labels(target, targets) if self.w_det > 0 else None
+            row = self.train_step(sub, target, J, speed, targets)
             self.step += 1
             if self.step % tc["log_every"] == 0 or self.step == 1:
                 row.update(step=self.step, sec=round(time.time() - t0, 1))
@@ -220,7 +275,7 @@ class Trainer:
                 print(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}"
                                for k, v in row.items()), flush=True)
             if not overfit and self.step % tc["val_every"] == 0:
-                v = self.validate(val_loader, tc.get("val_batches", 25))
+                v = self.validate(val_loader)
                 v["step"] = self.step
                 CSVLog(self.run_dir / "val.csv").write(v)
                 print("VAL", v, flush=True)
@@ -228,6 +283,8 @@ class Trainer:
                     torch.save(self.code.pattern().cpu(), self.run_dir / f"code_{self.step:07d}.pt")
             if not overfit and self.step % tc["ckpt_every"] == 0:
                 self.save()
+            if not overfit and self.step in keep:     # learning-curve snapshots
+                self.save(f"ckpt_{self.step:07d}.pt")
         if not overfit:
             self.save()
         return self.step

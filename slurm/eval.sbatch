@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Evaluate finished runs on the light x speed grid (pan setting, test split).
-#   sbatch slurm/eval.sbatch $RUNS/eval_pan.csv $RUNS/temporal_det $RUNS/long ...
+# Evaluate finished runs; arguments go straight to src.evaluate, e.g.
+#   sbatch slurm/eval.sbatch --out $RUNS/A_s0/J30_long/eval.csv --runs $RUNS/A_s0/J30_long
 #SBATCH -J csc2529-eval
 #SBATCH -p gpunodes
 #SBATCH --gres=gpu:1
@@ -10,5 +10,4 @@
 #SBATCH -t 12:00:00
 #SBATCH -o /w/20261/mnonna/csc2529/logs/%x-%j.out
 source /w/20261/mnonna/csc2529/code/slurm/common.sh
-OUT=$1; shift
-python -m src.evaluate --out "$OUT" --runs "$@"
+python -m src.evaluate "$@"

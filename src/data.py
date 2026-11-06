@@ -1,10 +1,17 @@
-"""Data: Need for Speed (NFS) 240 fps frames -> M sharp sub-frames per captured frame.
+"""Data -> M sharp sub-frames per captured frame (EXPERIMENT_PLAN, Sec. 5).
 
-Two motion settings (proposal, "Data"):
-  pan   - controlled uniform lateral motion: one sharp frame shifted along a
-          random direction over the M slots (`pan_subframes`, runs on GPU).
-  video - real motion: M consecutive 240 fps frames, every `skip`-th frame
-          (larger skip = faster motion).
+Settings:
+  bdd   - Setting A: BDD100K daytime images with their real boxes, uniform
+          motion in a random direction over the M slots (`pan_subframes`, on GPU).
+  video - Setting B: Need for Speed (NFS) 240 fps, M consecutive frames, every
+          `skip`-th frame (larger skip = faster motion); pseudo-labels.
+  pan   - pilot: NFS single frames with uniform motion (pseudo-labels).
+
+BDD100K layout (official zips): <root>/images/100k/{train,val}/*.jpg and
+<root>/labels/det_20/det_{train,val}.json. configs/bdd_split.json freezes our
+split (python -m src.data bdd <root>): official-train daytime -> train; official-val
+daytime ranked by crc32 -> the first 1000 val, the rest test. Every BDD100K image
+comes from a different video, so an image split is a video split.
 
 NFS layout (as unpacked): <root>/<seq>/240/<seq>/00001.jpg ...
 Sequences are split by name so no clip leaks between splits. The split is
@@ -25,6 +32,13 @@ from torch.utils.data import Dataset
 from torchvision.io import ImageReadMode, decode_image, read_file
 
 SPLIT_FILE = Path(__file__).resolve().parents[1] / "configs" / "nfs_split.json"
+BDD_SPLIT_FILE = SPLIT_FILE.with_name("bdd_split.json")
+# BDD100K det_20 category -> COCO id (torchvision detector label space)
+BDD_TO_COCO = {"pedestrian": 1, "rider": 1, "bicycle": 2, "car": 3, "motorcycle": 4,
+               "bus": 6, "truck": 8,
+               "person": 1, "bike": 2, "motor": 4}       # names in the 2018 label release
+COCO_CLASSES = sorted(set(BDD_TO_COCO.values()))     # person, bicycle, car, motorcycle, bus, truck
+BDD_SIZE = (360, 640)                                # H, W after resizing 1280x720
 
 
 def available_sequences(root):
@@ -115,31 +129,103 @@ class NFSClips(Dataset):
         return crop(torch.stack([load_rgb(f) for f in files]), self.size, self.random)
 
 
+def bdd_labels(root, official_split):
+    """{image name: record} from the det_20 label JSON of one official split."""
+    path = Path(root) / "labels" / "det_20" / f"det_{official_split}.json"
+    return {r["name"]: r for r in json.loads(path.read_text())}
+
+
+def bdd_targets(record, scale):
+    """Boxes of the detector classes, scaled to the resized image; boxes under
+    2 px on a side are dropped. Returns {boxes [N, 4] xyxy, labels [N]}."""
+    boxes, labels = [], []
+    for obj in record.get("labels") or []:
+        cls = BDD_TO_COCO.get(obj.get("category"))
+        b = obj.get("box2d")
+        if cls is None or b is None:
+            continue
+        x1, y1, x2, y2 = (b["x1"] * scale, b["y1"] * scale, b["x2"] * scale, b["y2"] * scale)
+        if x2 - x1 >= 2 and y2 - y1 >= 2:
+            boxes.append([x1, y1, x2, y2])
+            labels.append(cls)
+    return {"boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
+            "labels": torch.tensor(labels, dtype=torch.int64)}
+
+
+def make_bdd_split(root, n_val=1000, timeofday="daytime"):
+    keep = lambda recs: sorted(n for n, r in recs.items()
+                               if (r.get("attributes") or {}).get("timeofday") == timeofday)
+    val = sorted(keep(bdd_labels(root, "val")), key=lambda s: zlib.crc32(s.encode()))
+    return {"train": keep(bdd_labels(root, "train")), "val": sorted(val[:n_val]),
+            "test": sorted(val[n_val:])}
+
+
+class BDDFrames(Dataset):
+    """BDD100K images resized to 640x360 (sRGB [3, H, W]) with real boxes.
+    split: train / val / test from configs/bdd_split.json, or night_val (all
+    official-val night images, for the zero-shot realism check)."""
+
+    def __init__(self, root, split, size=BDD_SIZE):
+        self.root, self.size = Path(root), size
+        official = "train" if split == "train" else "val"
+        self.records = bdd_labels(root, official)
+        if split == "night_val":
+            self.names = sorted(n for n, r in self.records.items()
+                                if (r.get("attributes") or {}).get("timeofday") == "night")
+        else:
+            if not BDD_SPLIT_FILE.exists():
+                raise FileNotFoundError(f"{BDD_SPLIT_FILE} missing; run: python -m src.data bdd {root}")
+            self.names = json.loads(BDD_SPLIT_FILE.read_text())[split]
+        self.dir = self.root / "images" / "100k" / official
+
+    def __len__(self):
+        return len(self.names)
+
+    def __getitem__(self, i):
+        name = self.names[i]
+        img = load_rgb(self.dir / name)
+        scale = self.size[1] / img.shape[-1]
+        img = F.interpolate(img[None], size=self.size, mode="bilinear", antialias=True,
+                            align_corners=False)[0].clamp(0, 1)
+        return img, bdd_targets(self.records[name], scale)
+
+
+def collate_targets(batch):
+    """(image, target) pairs -> (stacked images, list of targets)."""
+    imgs, targets = zip(*batch)
+    return torch.stack(imgs), list(targets)
+
+
 def pan_subframes(big, speed, angle, M, size):
     """Uniform lateral motion. big: [B, 3, Hb, Wb]; speed: [B] pixels of motion
     per frame; angle: [B] radians. Slot t is shifted by ((t + 0.5)/M - 0.5) *
     speed along `angle`, so the sharp target (shift 0) is the frame centre.
-    Returns sub-frames [B, M, 3, size, size] and target [B, 3, size, size]."""
+    size: int (square centre crop) or (h, w); pixels shifted in from outside
+    `big` repeat its border. Returns sub-frames [B, M, 3, h, w] and target [B, 3, h, w]."""
     B, C, Hb, Wb = big.shape
+    h, w = (size, size) if isinstance(size, int) else size
     frac = (torch.arange(M + 1, device=big.device, dtype=big.dtype) + 0.5) / M - 0.5
     frac[-1] = 0.0                                             # last entry: target
     dx = frac[None] * (speed * torch.cos(angle))[:, None]      # [B, M+1] pixels
     dy = frac[None] * (speed * torch.sin(angle))[:, None]
     theta = torch.zeros(B, M + 1, 2, 3, device=big.device, dtype=big.dtype)
-    theta[..., 0, 0] = size / Wb
-    theta[..., 1, 1] = size / Hb
+    theta[..., 0, 0] = w / Wb
+    theta[..., 1, 1] = h / Hb
     theta[..., 0, 2] = 2 * dx / Wb
     theta[..., 1, 2] = 2 * dy / Hb
-    grid = F.affine_grid(theta.view(-1, 2, 3), (B * (M + 1), C, size, size), align_corners=False)
+    grid = F.affine_grid(theta.view(-1, 2, 3), (B * (M + 1), C, h, w), align_corners=False)
     src = big[:, None].expand(B, M + 1, C, Hb, Wb).reshape(-1, C, Hb, Wb)
     out = F.grid_sample(src, grid, mode="bilinear", padding_mode="border", align_corners=False)
-    out = out.view(B, M + 1, C, size, size)
+    out = out.view(B, M + 1, C, h, w)
     return out[:, :M], out[:, M]
 
 
 def sample_conditions(B, light_range, speed_range, device, generator=None):
-    """Light: log-uniform electrons per slot; speed: uniform px/frame; angle: uniform."""
+    """Light: a fixed value or log-uniform over [lo, hi]; speed: uniform px/frame;
+    angle: uniform."""
     u = torch.rand(3, B, device=device, generator=generator)
+    if isinstance(light_range, (int, float)):
+        light_range = (light_range, light_range)
     lo, hi = math.log(light_range[0]), math.log(light_range[1])
     light = torch.exp(lo + (hi - lo) * u[0])
     speed = speed_range[0] + (speed_range[1] - speed_range[0]) * u[1]
@@ -148,6 +234,11 @@ def sample_conditions(B, light_range, speed_range, device, generator=None):
 
 
 if __name__ == "__main__":
-    split = make_split(available_sequences(sys.argv[1]))
-    SPLIT_FILE.write_text(json.dumps(split, indent=1) + "\n")
-    print({k: len(v) for k, v in split.items()}, "->", SPLIT_FILE)
+    if sys.argv[1] == "bdd":
+        split = make_bdd_split(sys.argv[2])
+        BDD_SPLIT_FILE.write_text(json.dumps(split, indent=0) + "\n")
+        print({k: len(v) for k, v in split.items()}, "->", BDD_SPLIT_FILE)
+    else:
+        split = make_split(available_sequences(sys.argv[1]))
+        SPLIT_FILE.write_text(json.dumps(split, indent=1) + "\n")
+        print({k: len(v) for k, v in split.items()}, "->", SPLIT_FILE)

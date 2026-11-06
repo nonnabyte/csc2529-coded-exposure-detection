@@ -1,0 +1,9 @@
+base: base.yaml
+name: J100_pixel_rec
+code:
+  type: pixel
+  append_code: true
+loss:
+  det: 0.0
+sim:
+  J: 100

@@ -5,7 +5,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from src.capture import BurstCamera, CodedCamera, add_noise, build_camera, srgb_to_linear
+from src.capture import BurstCamera, CodedCamera, add_noise, build_camera, expose, tone_map
 from src.codes import (ConditionalCode, FixedCode, LearnedCode, binarize_ste, build_code,
                        open_fraction_penalty, random_flutter, single_exposure, stagger_pattern,
                        tile_code)
@@ -76,14 +76,41 @@ def test_coded_capture_noiseless_matches_forward_model():
     x = torch.rand(2, M, 3, 6, 6)
     code = FixedCode(random_flutter(M, 0.5))
     cam = CodedCamera(code, M, sigma_read=0.0)
-    light = torch.tensor([10.0, 3.0])
-    y = cam(x, light, noise="none", normalize=False)
+    J = torch.tensor([10.0, 3.0])
+    y = cam(x, J, noise="none", normalize=False)
     c = code.code.view(M, 1, 1, 1)
-    expected = light.view(2, 1, 1, 1) * (c * srgb_to_linear(x)).sum(1)
+    expected = (J / M).view(2, 1, 1, 1) * (c * x).sum(1)
     assert torch.allclose(y, expected, atol=1e-5)
-    # Normalized: static white scene -> 1 regardless of light and code.
+    # Normalized: static flat scene -> 1 regardless of light and code.
     ones = torch.ones(2, M, 3, 4, 4)
-    assert torch.allclose(cam(ones, light, noise="none"), torch.ones(2, 3, 4, 4))
+    assert torch.allclose(cam(ones, J, noise="none"), torch.ones(2, 3, 4, 4))
+
+
+def test_expose_sets_full_open_mean_to_J():
+    """J = mean electrons per pixel of a noiseless full-open frame."""
+    torch.manual_seed(0)
+    sub = torch.rand(3, M, 3, 10, 12) * torch.tensor([0.05, 0.3, 1.0]).view(3, 1, 1, 1, 1)
+    x, target = expose(sub, sub[:, M // 2])
+    assert torch.allclose(x.mean(dim=(1, 2, 3, 4)), torch.ones(3), atol=1e-5)
+    long = CodedCamera(FixedCode(torch.ones(M)), M, 0.0)
+    for J in (3.0, 30.0, 3000.0):
+        y = long(x, torch.full((3,), J), noise="none", normalize=False)
+        assert torch.allclose(y.mean(dim=(1, 2, 3)), torch.full((3,), J), rtol=1e-5)
+    # the target is tone-mapped at mid grey whatever the scene brightness
+    assert torch.allclose(target, tone_map(sub[:, M // 2] / sub.mean(dim=(1, 2, 3, 4)).view(3, 1, 1, 1)))
+
+
+@pytest.mark.parametrize("k", [1, 4, 8])
+def test_capture_noise_mean_and_variance(k):
+    """Plan step 2 check: mean J*k/M, variance J*k/M + sigma_r^2, within 2%."""
+    torch.manual_seed(0)
+    J, sigma = 30.0, 2.0
+    cam = CodedCamera(FixedCode(single_exposure(M, k)), M, sigma)
+    x = torch.ones(1, M, 3, 400, 400)
+    y = cam(x, torch.tensor([J]), noise="poisson", normalize=False)
+    rate = J * k / M
+    assert y.mean().item() == pytest.approx(rate, rel=0.02)
+    assert y.var().item() == pytest.approx(rate + sigma ** 2, rel=0.02)
 
 
 def test_append_code_channels():
@@ -131,14 +158,14 @@ def test_conditional_code_bins_and_capture():
 
 
 def test_conditional_code_light_only_tiled():
-    code = build_code({"type": "conditional", "tile": 4, "light_bins": 3}, M, {"light": [1, 100]})
+    code = build_code({"type": "conditional", "tile": 4, "light_bins": 3}, M, {"J": [1, 100]})
     c = code(8, 8, torch.tensor([2.0, 50.0]))
     assert c.shape == (2, M, 8, 8) and torch.equal(c[:, :, :4, :4], c[:, :, 4:, 4:])
 
 
 def test_burst_pays_read_noise_n_times():
     torch.manual_seed(0)
-    n, sigma, light = 4, 3.0, 50.0
+    n, sigma, light = M, 3.0, 50.0                  # one readout per slot, as in the plan
     x = torch.full((1, M, 3, 64, 64), 0.5)
     long = CodedCamera(FixedCode(torch.ones(M)), M, sigma)
     burst = BurstCamera(n, M, sigma)
@@ -150,7 +177,7 @@ def test_burst_pays_read_noise_n_times():
     assert torch.allclose(y_b.view(1, n, 3, 64, 64).sum(1), y_long, atol=1e-3)
     gl = long(x, torch.tensor([light]), noise="poisson", normalize=False) - y_long
     gb = burst(x, torch.tensor([light]), noise="poisson", normalize=False).view(1, n, 3, 64, 64).sum(1) - y_long
-    sig = light * M * 0.5 ** 2.2
+    sig = light * 0.5
     assert gl.var().item() == pytest.approx(sig + sigma ** 2, rel=0.1)
     assert gb.var().item() == pytest.approx(sig + n * sigma ** 2, rel=0.1)
 
@@ -165,6 +192,14 @@ def test_pan_zero_speed_is_static_centre_crop():
     assert torch.allclose(sub, centre[:, None].expand_as(sub), atol=1e-5)
 
 
+def test_pan_rectangular_zero_speed_is_identity():
+    big = torch.rand(2, 3, 36, 64)
+    z = torch.zeros(2)
+    sub, target = pan_subframes(big, z, z, M, (36, 64))
+    assert sub.shape == (2, M, 3, 36, 64)
+    assert torch.allclose(target, big, atol=1e-5)
+
+
 def test_pan_integer_shift():
     big = torch.rand(1, 3, 40, 40)
     M2 = 2      # slot offsets are -speed/4 and +speed/4
@@ -174,6 +209,8 @@ def test_pan_integer_shift():
 
 
 def test_sample_conditions_ranges():
+    J, _, _ = sample_conditions(5, 30, (0, 20), "cpu")
+    assert torch.allclose(J, torch.full((5,), 30.0))                 # fixed light level
     light, speed, angle = sample_conditions(1000, (1, 100), (0, 32), "cpu")
     assert light.min() >= 1 and light.max() <= 100
     assert 0.3 < (light < 10).float().mean() < 0.7          # log-uniform: median ~10
@@ -233,3 +270,127 @@ def test_split_is_balanced_disjoint_and_deterministic():
     assert set(s["train"]) | set(s["val"]) | set(s["test"]) == set(seqs)
     assert not set(s["val"]) & set(s["test"])
     assert make_split(list(reversed(seqs))) == s
+
+
+# -- BDD100K labels -----------------------------------------------------------------
+def _bdd_record(name, tod, labels):
+    return {"name": name, "attributes": {"timeofday": tod},
+            "labels": [{"category": c, "box2d": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}}
+                       for c, (x1, y1, x2, y2) in labels]}
+
+
+def test_bdd_targets_map_classes_and_scale():
+    from src.data import bdd_targets
+    rec = _bdd_record("a.jpg", "daytime", [("car", (100, 50, 300, 250)), ("traffic sign", (0, 0, 10, 10)),
+                                           ("rider", (10, 10, 30, 60)), ("pedestrian", (0, 0, 2, 2)),
+                                           ("truck", (0, 0, 640, 360))])
+    t = bdd_targets(rec, 0.5)
+    assert t["labels"].tolist() == [3, 1, 8]            # sign dropped, tiny pedestrian dropped
+    assert torch.allclose(t["boxes"][0], torch.tensor([50.0, 25.0, 150.0, 125.0]))
+    empty = bdd_targets({"name": "b.jpg", "labels": None}, 0.5)
+    assert empty["boxes"].shape == (0, 4)
+
+
+def test_bdd_split_daytime_disjoint(tmp_path):
+    import json
+    from src.data import make_bdd_split
+    d = tmp_path / "labels" / "det_20"
+    d.mkdir(parents=True)
+    tods = ["daytime", "night", "dawn/dusk"]
+    for split, n in (("train", 30), ("val", 40)):
+        recs = [_bdd_record(f"{split}{i}.jpg", tods[i % 3], []) for i in range(n)]
+        (d / f"det_{split}.json").write_text(json.dumps(recs))
+    s = make_bdd_split(tmp_path, n_val=5)
+    assert len(s["train"]) == 10 and len(s["val"]) == 5 and len(s["test"]) == 14 - 5 + 0
+    assert all(n.startswith("train") for n in s["train"])
+    assert not set(s["val"]) & set(s["test"])
+    assert make_bdd_split(tmp_path, n_val=5) == s
+
+
+# -- metrics ------------------------------------------------------------------------
+def _random_dets(n_img, seed):
+    g = torch.Generator().manual_seed(seed)
+    preds, gts = [], []
+    for _ in range(n_img):
+        n_g = int(torch.randint(0, 6, (), generator=g))
+        xy = torch.rand(n_g, 2, generator=g) * 200
+        wh = torch.rand(n_g, 2, generator=g) * 150 + 4
+        gb = torch.cat([xy, xy + wh], 1)
+        gl = torch.randint(1, 4, (n_g,), generator=g)
+        keep = torch.rand(n_g, generator=g) < 0.7               # some detected, jittered
+        pb = gb[keep] + torch.randn(int(keep.sum()), 4, generator=g) * 6
+        n_fp = int(torch.randint(0, 4, (), generator=g))
+        fxy = torch.rand(n_fp, 2, generator=g) * 200
+        pb = torch.cat([pb, torch.cat([fxy, fxy + 30], 1)])
+        pl = torch.cat([gl[keep], torch.randint(1, 4, (n_fp,), generator=g)])
+        ps = torch.rand(len(pl), generator=g)
+        preds.append({"boxes": pb, "scores": ps, "labels": pl})
+        gts.append({"boxes": gb, "labels": gl})
+    return preds, gts
+
+
+def test_fast_map_matches_pycocotools():
+    """Reference: pycocotools COCOeval at IoU 0.5 (torchmetrics' wrapper differs
+    slightly on the size ranges, so compare with COCOeval itself)."""
+    import contextlib
+    import io
+
+    import numpy as np
+    pytest.importorskip("pycocotools")
+    from pycocotools.coco import COCO
+    from pycocotools.cocoeval import COCOeval
+    from src.metrics import Matches, match_image
+    preds, gts = _random_dets(60, 0)
+    m = Matches([match_image(p, t, [1, 2, 3]) for p, t in zip(preds, gts)])
+    anns, dets = [], []
+    for i, (p, g) in enumerate(zip(preds, gts)):
+        for (x1, y1, x2, y2), l in zip(g["boxes"].tolist(), g["labels"].tolist()):
+            anns.append(dict(id=len(anns) + 1, image_id=i, category_id=l, iscrowd=0,
+                             bbox=[x1, y1, x2 - x1, y2 - y1], area=(x2 - x1) * (y2 - y1)))
+        for (x1, y1, x2, y2), l, sc in zip(p["boxes"].tolist(), p["labels"].tolist(), p["scores"].tolist()):
+            dets.append(dict(image_id=i, category_id=l, bbox=[x1, y1, x2 - x1, y2 - y1], score=sc))
+    coco = COCO()
+    coco.dataset = dict(images=[dict(id=i) for i in range(60)], annotations=anns,
+                        categories=[dict(id=c) for c in (1, 2, 3)])
+    with contextlib.redirect_stdout(io.StringIO()):
+        coco.createIndex()
+        E = COCOeval(coco, coco.loadRes(dets), "bbox")
+        E.params.iouThrs = np.array([0.5])
+        E.evaluate()
+        E.accumulate()
+    P = E.eval["precision"][0, :, :, :, 2]                 # [recall, class, area] at 100 dets
+    for a, area in enumerate(("all", "small", "medium", "large")):
+        ref = np.mean([P[:, k, a].mean() for k in range(3) if P[0, k, a] > -1])
+        assert m.map50(area=area) == pytest.approx(ref, abs=1e-6), area
+
+
+def test_bootstrap_weights_and_identity():
+    import numpy as np
+    from src.metrics import Matches, bootstrap_ci, bootstrap_weights, match_image
+    preds, gts = _random_dets(40, 1)
+    m = Matches([match_image(p, t, [1, 2, 3]) for p, t in zip(preds, gts)])
+    w = bootstrap_weights(40, 200, seed=0)
+    assert w.shape == (200, 40) and (w.sum(1) == 40).all()
+    point, lo, hi = bootstrap_ci(m.map50, w)
+    assert point == pytest.approx(m.map50()) and lo <= point <= hi
+    # duplicating every image leaves AP unchanged
+    assert m.map50(np.full(40, 2.0)) == pytest.approx(m.map50())
+
+
+# -- theory (Tendero & Morel 2016, Theorem 1) ------------------------------------------
+def test_tendero_static_scene_and_bound():
+    import numpy as np
+    from src.theory import best_snapshot, code_stats, gain_over_best_snapshot, mse
+    # static scene: the longest exposure is best; MSE = (l1 J + s^2) / l1^2
+    k, m = best_snapshot(8, 30.0, 0.0, 2.0)
+    assert k == 8 and m == pytest.approx((30.0 + 4.0) / 1.0, rel=1e-3)
+    assert mse(np.r_[1, 1, 0, 0, 0, 0, 0, 0], 30.0, 0.0, 2.0) == pytest.approx((0.25 * 30 + 4) / 0.25 ** 2, rel=1e-3)
+    # any code gains little over the best snapshot (bound ~1.18 for a continuous snapshot)
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        c = rng.integers(0, 2, 8)
+        if c.sum() == 0:
+            continue
+        for J, v, s in ((3, 5, 2), (30, 10, 0.8), (300, 20, 5)):
+            assert gain_over_best_snapshot(c, J, v, s) < 1.3
+    assert code_stats([1, 0, 1, 1])["transitions"] == 2

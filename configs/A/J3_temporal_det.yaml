@@ -1,0 +1,6 @@
+base: base.yaml
+name: J3_temporal_det
+code:
+  type: temporal
+sim:
+  J: 3

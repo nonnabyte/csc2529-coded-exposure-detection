@@ -1,0 +1,7 @@
+base: base.yaml
+name: J300_pixel_det
+code:
+  type: pixel
+  append_code: true
+sim:
+  J: 300

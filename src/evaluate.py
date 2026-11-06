@@ -1,36 +1,37 @@
-"""Evaluate trained runs on the held-out test split over a light x speed grid.
+"""Evaluate trained runs at their light level over a grid of speeds (Setting A).
 
-    python -m src.evaluate --runs $RUNS/temporal_det $RUNS/long ... --out $RUNS/eval_pan.csv
+    python -m src.evaluate --runs $RUNS/A_s0/J30_long ... --splits val test --out $RUNS/A_s0/eval.csv
+    python -m src.evaluate --sharp --cfg configs/A/base.yaml --splits val test --out ...   # reference
+    python -m src.evaluate --runs ... --splits night_val --speeds 0 10 --out ...          # Setting C
 
-Every run sees the same test images, motion directions and noise seeds in each
-(light, speed) cell, so strategies are compared paired. Noise is true Poisson.
-Per cell: mAP@50 overall and by object size (COCO area thresholds), PSNR, SSIM.
-Per-image predictions and pseudo-labels are saved to <run>/eval/ for
-bootstrap confidence intervals.
+Every run sees the same images, motion directions and noise draws in a
+(split, speed) cell, so captures are compared paired. Noise is true Poisson.
+Per cell the CSV gets mAP@50 overall and by object size, PSNR and SSIM; the
+per-image matches (src/metrics.py) and PSNRs are saved to
+<run>/eval/<split>_v<speed>.pt for bootstrap CIs.
 """
 import argparse
 import csv
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader
-from torchmetrics.detection import MeanAveragePrecision
+from torch.utils.data import Subset
 from torchmetrics.functional.image import structural_similarity_index_measure as ssim
 
 from .capture import build_camera
-from .data import NFSPanFrames, pan_subframes
+from .data import COCO_CLASSES
 from .decoder import UNet
-from .detector import FrozenDetector
-from .train import psnr
+from .metrics import Matches, match_image
+from .train import build_detector, load_config, make_batch, make_dataset, make_loader
 
-LIGHTS = [1.0, 3.0, 10.0, 30.0, 100.0]       # electrons per slot (white pixel)
-SPEEDS = [0.0, 8.0, 16.0, 24.0, 32.0]        # pixels of motion per frame
+SPEEDS = [0.0, 2.0, 5.0, 10.0, 20.0]       # px of motion per frame (EXPERIMENT_PLAN, Sec. 4)
 
 
-def load_run(run_dir, device):
-    s = torch.load(Path(run_dir) / "ckpt_last.pt", map_location=device, weights_only=False)
+def load_run(run_dir, device, ckpt="ckpt_last.pt"):
+    s = torch.load(Path(run_dir) / ckpt, map_location=device, weights_only=False)
     cfg = s["cfg"]
-    camera = build_camera(cfg["code"], cfg["sim"]["M"], cfg["sim"]["sigma_read"], cfg["sim"]).to(device)
+    sim = cfg["sim"]
+    camera = build_camera(cfg["code"], sim["M"], sim["sigma_read"], sim).to(device)
     dc = cfg["decoder"]
     decoder = UNet(camera.in_channels, 3, dc["base"], dc["depth"]).to(device)
     camera.load_state_dict(s["camera"])
@@ -38,83 +39,86 @@ def load_run(run_dir, device):
     return cfg, camera.eval(), decoder.eval(), s["step"]
 
 
+def capture_name(cfg):
+    oc = cfg["code"]
+    kind = oc["type"]
+    if kind == "single":
+        return f"single_{oc['length']}"
+    if kind in ("temporal", "pixel"):
+        return f"{kind}_{'det' if cfg['loss']['det'] > 0 else 'rec'}"
+    return kind
+
+
 @torch.no_grad()
-def test_set(root, crop, speeds, n_images, detector, score_thr, device, seed=0):
-    """Fixed test images, directions and pseudo-labels (on the sharp frame)."""
-    margin = int(max(speeds) / 2) + 2
-    ds = NFSPanFrames(root, "test", crop, margin, stride=8)
-    g = torch.Generator().manual_seed(seed)
-    idx = torch.randperm(len(ds), generator=g)[:n_images].tolist()
-    loader = DataLoader(torch.utils.data.Subset(ds, idx), batch_size=8, num_workers=4)
-    batches = []
+def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=None):
+    """camera=None evaluates the sharp target itself (reference upper bound)."""
+    g = torch.Generator(device=device).manual_seed(seed)            # directions
+    torch.manual_seed(seed)                                         # noise
+    per_image, psnrs, ssims = [], [], []
     for raw in loader:
-        raw = raw.to(device)
-        angle = 2 * torch.pi * torch.rand(raw.shape[0], generator=g).to(device)
-        _, sharp = pan_subframes(raw, torch.zeros_like(angle), angle, 2, crop)
-        labels = detector.pseudo_label(sharp, score_thr)
-        batches.append((raw.cpu(), angle.cpu(), [{k: v.cpu() for k, v in d.items()} for d in labels]))
-    return batches
-
-
-@torch.no_grad()
-def eval_cell(camera, decoder, detector, batches, M, crop, light, speed, device, seed):
-    torch.manual_seed(seed)                                  # same noise for every run
-    metric = MeanAveragePrecision(iou_thresholds=[0.5])
-    psnrs, ssims, preds_all, labels_all = [], [], [], []
-    for raw, angle, labels in batches:
-        raw, angle = raw.to(device), angle.to(device)
-        B = raw.shape[0]
-        v = torch.full((B,), speed, device=device)
-        sub, target = pan_subframes(raw, v, angle, M, crop)
-        y = camera(sub, torch.full((B,), light, device=device), noise="poisson", speed=v)
-        recon = decoder(y).clamp(0, 1)
-        preds = [{k: v.cpu() for k, v in d.items()} for d in detector.predict(recon)]
-        metric.update(preds, labels)
-        psnrs.append(psnr(recon, target).item() * B)
-        ssims.append(ssim(recon, target, data_range=1.0).item() * B)
-        preds_all += preds
-        labels_all += labels
-    n = sum(r.shape[0] for r, _, _ in batches)
-    m = metric.compute()
-    row = {"map50": float(m["map_50"]), "map50_small": float(m["map_small"]),
-           "map50_medium": float(m["map_medium"]), "map50_large": float(m["map_large"]),
-           "psnr": sum(psnrs) / n, "ssim": sum(ssims) / n,
-           "n_images": n, "n_boxes": sum(len(l["boxes"]) for l in labels_all)}
-    return row, {"preds": preds_all, "labels": labels_all}
+        sub, target, Jb, v, targets = make_batch(raw, cfg, device, g, speed=speed)
+        if J is not None:
+            Jb = torch.full_like(Jb, float(J))
+        if camera is None:
+            recon = target
+        else:
+            recon = decoder(camera(sub, Jb, noise="poisson", speed=v)).clamp(0, 1)
+        preds = detector.predict(recon)
+        for p, t in zip(preds, targets):
+            per_image.append(match_image({k: x.cpu() for k, x in p.items()},
+                                         {k: x.cpu() for k, x in t.items()}, COCO_CLASSES))
+        mse = (recon - target).pow(2).flatten(1).mean(1)
+        psnrs += (-10 * torch.log10(mse.clamp_min(1e-10))).tolist()
+        ssims += [float(ssim(r[None], t[None], data_range=1.0)) for r, t in zip(recon, target)]
+    m = Matches(per_image)
+    row = {f"map50{'' if a == 'all' else '_' + a}": m.map50(area=a)
+           for a in ("all", "small", "medium", "large")}
+    row.update(psnr=sum(psnrs) / len(psnrs), ssim=sum(ssims) / len(ssims), n_images=len(psnrs))
+    return row, {"matches": per_image, "psnr": psnrs, "ssim": ssims}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", nargs="+", required=True)
+    ap.add_argument("--runs", nargs="*", default=[])
+    ap.add_argument("--sharp", action="store_true", help="evaluate the sharp targets (needs --cfg)")
+    ap.add_argument("--cfg", help="config for --sharp")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--lights", nargs="+", type=float, default=LIGHTS)
+    ap.add_argument("--splits", nargs="+", default=["val", "test"])
     ap.add_argument("--speeds", nargs="+", type=float, default=SPEEDS)
-    ap.add_argument("--n_images", type=int, default=800)
+    ap.add_argument("--J", type=float, default=None, help="override each run's light level")
+    ap.add_argument("--n_images", type=int, default=2000, help="per split (first n of the frozen list)")
+    ap.add_argument("--ckpt", default="ckpt_last.pt", help="checkpoint file inside each run dir")
     args = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cfg0 = torch.load(Path(args.runs[0]) / "ckpt_last.pt", map_location="cpu", weights_only=False)["cfg"]
-    dt = cfg0["detector"]
-    detector = FrozenDetector(dt["arch"], True, dt["min_size"], dt["max_size"]).to(dev)
-    crop = cfg0["data"]["crop"]
-    batches = test_set(cfg0["data"]["root"], crop, args.speeds, args.n_images,
-                       detector, dt["score_thr"], dev)
-
+    jobs = [(None, Path(args.cfg))] if args.sharp else [(Path(r), None) for r in args.runs]
     out = Path(args.out)
     new = not out.exists()
     with open(out, "a", newline="") as f:
         w = None
-        for run in args.runs:
-            cfg, camera, decoder, step = load_run(run, dev)
-            (Path(run) / "eval").mkdir(exist_ok=True)
-            for i, light in enumerate(args.lights):
-                for j, speed in enumerate(args.speeds):
-                    row, dump = eval_cell(camera, decoder, detector, batches, cfg["sim"]["M"],
-                                          crop, light, speed, dev, seed=1000 * i + j)
-                    row = {"run": Path(run).name, "code": cfg["code"]["type"],
-                           "w_det": cfg["loss"]["det"], "step": step,
-                           "light": light, "speed": speed, **row}
-                    torch.save(dump, Path(run) / "eval" / f"pan_L{light:g}_v{speed:g}.pt")
+        for run, cfg_path in jobs:
+            if run is None:
+                cfg, camera, decoder, step, name = load_config(cfg_path), None, None, 0, "sharp"
+                dump_dir = out.parent / "sharp" / "eval"
+            else:
+                cfg, camera, decoder, step = load_run(run, dev, args.ckpt)
+                tag = "" if args.ckpt == "ckpt_last.pt" else f"_{Path(args.ckpt).stem}"
+                name, dump_dir = run.name + tag, run / f"eval{tag}"
+            dump_dir.mkdir(parents=True, exist_ok=True)
+            detector = build_detector(cfg).to(dev)
+            for split in args.splits:
+                ds = make_dataset(cfg, split)
+                ds = Subset(ds, range(min(args.n_images, len(ds))))
+                loader = make_loader(cfg, split, shuffle=False, dataset=ds)
+                speeds = [0.0] if run is None else args.speeds
+                for j, speed in enumerate(speeds):
+                    seed = 1000 * (["val", "test", "night_val"].index(split) + 1) + j
+                    row, dump = eval_cell(cfg, camera, decoder, detector, loader, speed, seed, dev, args.J)
+                    J = args.J if args.J is not None else cfg["sim"].get("J")
+                    row = {"run": name, "capture": "sharp" if run is None else capture_name(cfg),
+                           "J": J, "sigma_read": cfg["sim"]["sigma_read"], "M": cfg["sim"]["M"],
+                           "seed": cfg.get("seed", 0), "step": step, "split": split, "speed": speed, **row}
+                    torch.save(dump, dump_dir / f"{split}_v{speed:g}{'' if args.J is None else f'_J{args.J:g}'}.pt")
                     if w is None:
                         w = csv.DictWriter(f, fieldnames=list(row))
                         if new:

@@ -158,7 +158,7 @@ def single_exposure(M, length):
     return p
 
 
-def random_flutter(M, open_frac=0.6, seed=0):
+def random_flutter(M, open_frac=0.5, seed=0):
     """Fixed random binary code with round(open_frac * M) open slots (DECENT-style)."""
     g = torch.Generator().manual_seed(seed)
     n_open = max(1, round(open_frac * M))
@@ -202,7 +202,7 @@ def build_code(cfg, M, sim=None):
     if kind == "conditional":
         sim = sim or {}
         return ConditionalCode(M, cfg.get("tile"), cfg.get("light_bins", 3), cfg.get("speed_bins", 1),
-                               sim.get("light", (1, 100)), sim.get("speed", (0, 32)), **init)
+                               sim.get("J", (3, 3000)), sim.get("speed", (0, 20)), **init)
     if kind == "stagger":
         return FixedCode(stagger_pattern(M, cfg.get("tile", 4), cfg["length"]))
     if kind == "short":
@@ -212,5 +212,5 @@ def build_code(cfg, M, sim=None):
     if kind == "single":
         return FixedCode(single_exposure(M, cfg["length"]))
     if kind == "flutter":
-        return FixedCode(random_flutter(M, cfg.get("flutter_open", 0.6), cfg.get("seed", 0)))
+        return FixedCode(random_flutter(M, cfg.get("flutter_open", 0.5), cfg.get("seed", 0)))
     raise ValueError(f"unknown code type {kind!r}")

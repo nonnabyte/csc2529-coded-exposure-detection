@@ -1,0 +1,9 @@
+base: base.yaml
+name: J3_single_2
+code:
+  type: single
+  length: 2
+loss:
+  det: 0.0
+sim:
+  J: 3

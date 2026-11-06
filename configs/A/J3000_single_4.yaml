@@ -1,0 +1,9 @@
+base: base.yaml
+name: J3000_single_4
+code:
+  type: single
+  length: 4
+loss:
+  det: 0.0
+sim:
+  J: 3000
