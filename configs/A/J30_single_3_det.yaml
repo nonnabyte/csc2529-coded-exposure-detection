@@ -1,0 +1,7 @@
+base: base.yaml
+name: J30_single_3_det
+code:
+  type: single
+  length: 3
+sim:
+  J: 30

@@ -19,6 +19,10 @@ CAPTURES = {     # name: overrides; fixed captures train the decoder with the re
     "pixel_det": {"code": {"type": "pixel", "append_code": True}},
     "pixel_rec": {"code": {"type": "pixel", "append_code": True}, "loss": {"det": 0.0}},
 }
+# control: fixed single exposures with a detection-trained decoder, to separate the
+# learned code from the task loss (the learned codes are mostly one open window;
+# k=3 is the window learned at J=10 and 30)
+DET_SINGLES = {f"single_{k}_det": {"code": {"type": "single", "length": k}} for k in (1, 2, 3, 4, 8)}
 
 
 def write(out_dir, name, over):
@@ -29,7 +33,7 @@ def write(out_dir, name, over):
 def main():
     out = Path(__file__).resolve().parents[1] / "configs" / "A"
     for J in LIGHTS:
-        for cap, over in CAPTURES.items():
+        for cap, over in {**CAPTURES, **DET_SINGLES}.items():
             write(out, f"J{J}_{cap}", {**over, "sim": {"J": J}})
     # learning-curve check (plan decision 3): J=30, long and temporal_det, 40k steps
     lc = {"train": {"steps": 40000, "keep_ckpts": [10000, 20000, 30000, 40000]}, "sim": {"J": 30}}

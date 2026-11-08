@@ -1,0 +1,7 @@
+base: base.yaml
+name: J300_single_4_det
+code:
+  type: single
+  length: 4
+sim:
+  J: 300

@@ -43,7 +43,7 @@ def capture_name(cfg):
     oc = cfg["code"]
     kind = oc["type"]
     if kind == "single":
-        return f"single_{oc['length']}"
+        return f"single_{oc['length']}" + ("_det" if cfg["loss"]["det"] > 0 else "")
     if kind in ("temporal", "pixel"):
         return f"{kind}_{'det' if cfg['loss']['det'] > 0 else 'rec'}"
     return kind

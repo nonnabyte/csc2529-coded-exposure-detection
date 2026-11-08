@@ -1,0 +1,7 @@
+base: base.yaml
+name: J300_single_8_det
+code:
+  type: single
+  length: 8
+sim:
+  J: 300

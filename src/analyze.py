@@ -41,7 +41,8 @@ from .theory import code_stats, gain_over_best_snapshot
 SINGLES = ["single_1", "single_2", "single_4", "single_8"]
 FIXED = SINGLES + ["burst", "flutter"]
 LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec"]
-CAPTURES = FIXED + LEARNED
+SINGLES_DET = [f"single_{k}_det" for k in (1, 2, 3, 4, 8)]   # control: fixed code, detection-trained decoder
+CAPTURES = FIXED + LEARNED + SINGLES_DET
 BASELINES = ["tuned", "oracle"]                 # derived from SINGLES
 RUN_NAME = re.compile(r"^J(\d+(?:\.\d+)?)_(.+)$")
 METRICS = ("map50", "map50_small", "map50_medium", "map50_large", "psnr", "ssim")
@@ -141,7 +142,7 @@ def kendall_tau(x, y):
 def gains(test, boot, Js, speeds, ref, tuned_k, oracle_k):
     """-> {learned: (delta [nJ, nV], lo, hi)} of learned - ref with paired CIs."""
     out = {}
-    for c in [c for c in LEARNED + ["burst", "flutter"] if c in test]:
+    for c in [c for c in LEARNED + SINGLES_DET + ["burst", "flutter"] if c in test]:
         d = test[c] - test[ref]
         lo, hi = np.full_like(d, np.nan), np.full_like(d, np.nan)
         for i, J in enumerate(Js):
@@ -216,7 +217,8 @@ def theory(codes, test_psnr, Js, speeds, sigma_r, oracle_psnr):
 # -- figures --------------------------------------------------------------------
 STYLE = {"single_1": ("C0", ":"), "single_2": ("C1", ":"), "single_4": ("C2", ":"), "single_8": ("C3", ":"),
          "burst": ("C4", "--"), "flutter": ("C5", "--"), "temporal_det": ("C6", "-"), "temporal_rec": ("C7", "-"),
-         "pixel_det": ("C8", "-"), "pixel_rec": ("C9", "-"), "tuned": ("k", "-."), "sharp": ("grey", "-")}
+         "pixel_det": ("C8", "-"), "pixel_rec": ("C9", "-"), "tuned": ("k", "-."), "sharp": ("grey", "-"),
+         **{f"single_{k}_det": (c, (0, (5, 1))) for k, c in zip((1, 2, 3, 4, 8), ("C0", "C1", "olive", "C2", "C3"))}}
 
 
 def fig_map_vs_J(test, boot, Js, speeds, sharp, path):
@@ -253,7 +255,7 @@ def fig_winner(test, best, ties, Js, speeds, path):
         win[i, j] = caps.index(b)
         tied = f"\n+{len(ties[i, j])} tied" if ties[i, j] else ""
         ax.text(j, i, f"{b}\n{test[b][i, j]:.3f}{tied}", ha="center", va="center", fontsize=6.5)
-    ax.imshow(win, cmap=plt.get_cmap("tab10", len(caps)), vmin=-0.5, vmax=len(caps) - 0.5,
+    ax.imshow(win, cmap=plt.get_cmap("tab20", len(caps)), vmin=-0.5, vmax=len(caps) - 0.5,
               origin="lower", alpha=0.6)
     ax.set_xticks(range(len(speeds)), [f"{v:g}" for v in speeds])
     ax.set_yticks(range(len(Js)), [f"{J:g}" for J in Js])
