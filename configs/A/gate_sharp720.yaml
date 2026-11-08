@@ -1,6 +1,0 @@
-# Gate 1: detector on sharp BDD frames upsampled to 720 (compare with base.yaml at 360).
-base: base.yaml
-name: gate_sharp720
-detector:
-  min_size: 720
-  max_size: 1280

@@ -25,8 +25,8 @@ decoder:
   lr: 2.0e-4
 detector:
   arch: fasterrcnn_resnet50_fpn_v2
-  min_size: 360               # native 640x360; gate 1 compares with 720
-  max_size: 640
+  min_size: 720               # 640x360 recon upsampled 2x; gate 1: sharp test mAP@50 .514 vs .459 at 360
+  max_size: 1280
   score_thr: 0.5              # only for pseudo-labels (Setting B)
   classes: [1, 2, 3, 4, 6, 8] # person, bicycle, car, motorcycle, bus, truck
 loss:
