@@ -1,19 +1,31 @@
-"""Turn finished runs + eval grids into committed results: tables, codes, figures.
+"""Setting A results: baselines, winner map, gains with paired CIs, theory, codes.
 
-    python -m src.analyze --runs_root $RUNS --prefix pan_s --seeds 0 1 2 --out results/pan
+    python -m src.analyze --roots $RUNS/A_s0 $RUNS/A_s1 $RUNS/A_s2 --out results/settingA
 
-Reads <runs_root>/<prefix><seed>/eval.csv and each run's ckpt_last.pt, writes
-  <out>/eval_s<seed>.csv   copy of each seed's grid
-  <out>/codes.json         final binary code of every coded run, per seed
-  <out>/summary.md         grid-mean mAP@50 / PSNR (mean +- std over seeds), winners
-  <out>/fig_*.png          codes, mAP vs light / speed, winner map, gain over the
-                           tuned single exposure, example reconstructions
+The first root is the main grid (seed 0); its run dirs are J<J>_<capture> with
+<run>/eval.csv and per-image dumps <run>/eval/<split>_v<speed>.pt from
+src/evaluate.py, and optionally <root>/sharp.csv (sharp-target reference).
+Later roots only add seed spread. Writes to --out:
+  eval.csv                every main-grid row (val + test)
+  summary.md              tables: test mAP@50 per (J, v), baselines, gains, winners, Kendall tau, seeds
+  codes.json              final binary code + stats of every coded run
+  theory.csv              Tendero & Morel predicted vs measured RMSE ratio, temporal codes
+  fig_map_vs_J.png        mAP@50 vs J per speed, 95% bootstrap CIs
+  fig_winner_map.png      best capture per (J, v) on test, ties = paired CI contains 0
+  fig_gain_tuned.png      learned - tuned-per-J single exposure, paired CI
+  fig_gain_oracle.png     learned - per-(J, v) oracle single exposure
+  fig_theory.png          predicted vs measured RMSE ratio to the best snapshot
+  fig_codes.png           learned codes per J
+
+Baselines (EXPERIMENT_PLAN, Sec. 6, with the fairness fix): the *tuned* single
+exposure picks one k per J (best val mAP averaged over speeds), like a camera
+that meters light but cannot see motion; the *oracle* picks k per (J, v) on val.
+Both are then read off the test split, so selection never sees test images.
 """
 import argparse
 import csv
 import json
-import shutil
-from collections import defaultdict
+import re
 from pathlib import Path
 
 import matplotlib
@@ -21,269 +33,441 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from torchvision.utils import draw_bounding_boxes
 
-from .data import NFSPanFrames, pan_subframes
-from .detector import FrozenDetector
 from .evaluate import load_run
+from .metrics import Matches, bootstrap_weights
+from .theory import code_stats, gain_over_best_snapshot
 
-LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec",
-           # follow-ups: decoder sees the code, other inits, weaker det loss
-           "pixel_det_ac", "pixel_rec_ac", "pixel_det_stagger", "temporal_det_flinit", "temporal_mix",
-           # condition-adaptive codes (one code per light / light x speed bin)
-           "cond_light_det", "cond_light_rec", "cond_ls_det"]
-SINGLES = ["short", "single_2", "single_4", "single_8", "long"]   # 1, 2, 4, 8, 16 open slots
-ORDER = LEARNED + SINGLES + ["burst4", "flutter", "stagger_4"]
-
-
-def read_grid(path):
-    rows = list(csv.DictReader(open(path)))
-    lights = sorted({float(r["light"]) for r in rows})
-    speeds = sorted({float(r["speed"]) for r in rows})
-    grid = defaultdict(dict)                     # grid[metric][run] -> [n_light, n_speed]
-    for r in rows:
-        i, j = lights.index(float(r["light"])), speeds.index(float(r["speed"]))
-        for m in ("map50", "psnr", "ssim", "map50_small", "map50_medium", "map50_large"):
-            grid[m].setdefault(r["run"], np.full((len(lights), len(speeds)), np.nan))[i, j] = float(r[m])
-    return grid, lights, speeds
+SINGLES = ["single_1", "single_2", "single_4", "single_8"]
+FIXED = SINGLES + ["burst", "flutter"]
+LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec"]
+CAPTURES = FIXED + LEARNED
+BASELINES = ["tuned", "oracle"]                 # derived from SINGLES
+RUN_NAME = re.compile(r"^J(\d+(?:\.\d+)?)_(.+)$")
+METRICS = ("map50", "map50_small", "map50_medium", "map50_large", "psnr", "ssim")
 
 
-def stack(grids, metric, runs):
-    """-> {run: [n_seeds, n_light, n_speed]}"""
-    return {r: np.stack([g[metric][r] for g in grids if r in g[metric]]) for r in runs}
-
-
-def codes_of(seed_dir, runs):
-    out = {}
-    for r in runs:
-        ckpt = seed_dir / r / "ckpt_last.pt"
-        if not ckpt.exists():
+# -- loading ------------------------------------------------------------------
+def read_root(root):
+    """-> rows of the main grid in `root` (run dirs named J<J>_<capture>)."""
+    rows = []
+    for f in sorted(Path(root).glob("J*_*/eval.csv")):
+        m = RUN_NAME.match(f.parent.name)
+        if not m or m.group(2) not in CAPTURES:
             continue
-        _, camera, _, _ = load_run(seed_dir / r, "cpu")
-        code = getattr(camera, "code", None)
-        if code is not None and code.conditional:
-            for b, c in enumerate(code.pattern().round().int()):
-                out[f"{r}[L{b // code.ns}v{b % code.ns}]"] = c.tolist()
-        elif code is not None:
-            out[r] = code.pattern().round().int().tolist()
+        for r in csv.DictReader(open(f)):
+            if r["run"] != f.parent.name:          # e.g. rows of a non-final ckpt
+                continue
+            r.update(capture=m.group(2), J=float(m.group(1)), speed=float(r["speed"]),
+                     **{k: float(r[k]) for k in METRICS})
+            rows.append(r)
+    return rows
+
+
+def table(rows, split, metric="map50"):
+    """-> Js, speeds, {capture: [nJ, nV]} (NaN where missing)."""
+    rows = [r for r in rows if r["split"] == split]
+    Js = sorted({r["J"] for r in rows})
+    speeds = sorted({r["speed"] for r in rows})
+    out = {}
+    for r in rows:
+        a = out.setdefault(r["capture"], np.full((len(Js), len(speeds)), np.nan))
+        a[Js.index(r["J"]), speeds.index(r["speed"])] = r[metric]
+    return Js, speeds, out
+
+
+class Boot:
+    """Bootstrap mAP@50 vectors per (capture, J, speed) on test, lazily from the
+    per-image dumps. One weight matrix per speed cell, shared by every capture, so
+    differences are paired (same resampled images)."""
+
+    def __init__(self, root, n_boot, split="test"):
+        self.root, self.n_boot, self.split = Path(root), n_boot, split
+        self.cache, self.weights = {}, {}
+
+    def __call__(self, capture, J, speed):
+        key = (capture, J, speed)
+        if key not in self.cache:
+            f = self.root / f"J{J:g}_{capture}" / "eval" / f"{self.split}_v{speed:g}.pt"
+            if not f.exists():
+                self.cache[key] = None
+                return None
+            m = Matches(torch.load(f, weights_only=False)["matches"])
+            w = self.weights.setdefault((m.n, speed), bootstrap_weights(m.n, self.n_boot, seed=int(10 * speed)))
+            self.cache[key] = np.array([m.map50(wi) for wi in w])
+        return self.cache[key]
+
+
+def ci(x):
+    return np.nanpercentile(x, [2.5, 97.5]) if x is not None else (np.nan, np.nan)
+
+
+# -- baselines ------------------------------------------------------------------
+def select_singles(val):
+    """-> tuned k index per J [nJ], oracle k index per (J, v) [nJ, nV] (on val)."""
+    s = np.stack([val[c] for c in SINGLES])                   # [k, nJ, nV]
+    s = np.where(np.isnan(s), -np.inf, s)
+    return s.mean(2).argmax(0), s.argmax(0)
+
+
+def add_baselines(test, tuned_k, oracle_k):
+    s = np.stack([test[c] for c in SINGLES])
+    nJ, nV = s.shape[1:]
+    test["tuned"] = np.stack([s[tuned_k[i], i] for i in range(nJ)])
+    test["oracle"] = np.array([[s[oracle_k[i, j], i, j] for j in range(nV)] for i in range(nJ)])
+
+
+def baseline_capture(name, i, j, tuned_k, oracle_k):
+    if name == "tuned":
+        return SINGLES[tuned_k[i]]
+    if name == "oracle":
+        return SINGLES[oracle_k[i, j]]
+    return name
+
+
+# -- statistics -----------------------------------------------------------------
+def kendall_tau(x, y):
+    """Kendall tau-b, O(n^2); NaN pairs dropped."""
+    ok = ~(np.isnan(x) | np.isnan(y))
+    x, y = np.asarray(x)[ok], np.asarray(y)[ok]
+    dx = np.sign(x[:, None] - x[None])
+    dy = np.sign(y[:, None] - y[None])
+    iu = np.triu_indices(len(x), 1)
+    dx, dy = dx[iu], dy[iu]
+    denom = np.sqrt((dx != 0).sum() * (dy != 0).sum())
+    return float((dx * dy).sum() / denom) if denom > 0 else np.nan
+
+
+def gains(test, boot, Js, speeds, ref, tuned_k, oracle_k):
+    """-> {learned: (delta [nJ, nV], lo, hi)} of learned - ref with paired CIs."""
+    out = {}
+    for c in [c for c in LEARNED + ["burst", "flutter"] if c in test]:
+        d = test[c] - test[ref]
+        lo, hi = np.full_like(d, np.nan), np.full_like(d, np.nan)
+        for i, J in enumerate(Js):
+            for j, v in enumerate(speeds):
+                a, b = boot(c, J, v), boot(baseline_capture(ref, i, j, tuned_k, oracle_k), J, v)
+                if a is not None and b is not None:
+                    lo[i, j], hi[i, j] = ci(a - b)
+        out[c] = (d, lo, hi)
     return out
 
 
-def code_string(c):
-    c = np.array(c)
-    if c.ndim > 1 and c[0].size == 1:
-        c = c.reshape(-1)                        # temporal code stored as [M, 1, 1]
-    if c.ndim > 1 and (c == c.reshape(c.shape[0], -1)[:, :1, None]).all():
-        c = c.reshape(c.shape[0], -1)[:, 0]      # spatially uniform per-pixel code
-        return "".join(map(str, c)) + " (uniform over tile)"
-    if c.ndim > 1:
-        return f"per-pixel, open {c.mean():.2f}"
-    return "".join(map(str, c))
+def winners(test, boot, Js, speeds):
+    """-> best capture per cell and the captures tied with it (paired CI of the
+    difference contains 0)."""
+    caps = [c for c in CAPTURES if c in test]
+    best, ties = {}, {}
+    for i, J in enumerate(Js):
+        for j, v in enumerate(speeds):
+            vals = {c: test[c][i, j] for c in caps if not np.isnan(test[c][i, j])}
+            if not vals:
+                continue
+            b = max(vals, key=vals.get)
+            best[i, j], ties[i, j] = b, []
+            bb = boot(b, J, v)
+            for c in vals:
+                bc = boot(c, J, v)
+                if c != b and bb is not None and bc is not None and ci(bb - bc)[0] <= 0:
+                    ties[i, j].append(c)
+    return best, ties
 
 
-def fig_codes(codes, path):
-    runs = list(codes)
-    rows = [np.array(codes[r]).reshape(len(codes[r]), -1).T for r in runs]   # [pixels, M]
-    fig, axes = plt.subplots(len(runs), 1, figsize=(7, 0.45 * sum(max(1, len(x) ** 0.5) for x in rows) + 1),
-                             gridspec_kw={"height_ratios": [max(1, len(x) ** 0.5) for x in rows]})
-    for ax, r, x in zip(np.atleast_1d(axes), runs, rows):
-        ax.imshow(x, cmap="Greys", vmin=0, vmax=1, aspect="auto", interpolation="nearest")
-        ax.set_yticks([])
-        ax.set_xticks(range(x.shape[1]))
-        ax.set_xticklabels([])
-        ax.set_ylabel(r, rotation=0, ha="right", va="center", fontsize=9)
-    np.atleast_1d(axes)[-1].set_xticklabels(range(rows[-1].shape[1]), fontsize=7)
-    np.atleast_1d(axes)[-1].set_xlabel("time slot (black = open)")
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
+# -- codes and theory ------------------------------------------------------------
+def codes_of(root, Js):
+    out = {}
+    for J in Js:
+        for c in CAPTURES:
+            run = Path(root) / f"J{J:g}_{c}"
+            if not (run / "ckpt_last.pt").exists():
+                continue
+            _, camera, _, _ = load_run(run, "cpu")
+            code = getattr(camera, "code", None)
+            if code is None or code.conditional:
+                continue
+            p = code.pattern().round().int()                       # [M, k, k]
+            entry = {"pattern": p.tolist(), "open_frac": float(p.float().mean())}
+            if p.shape[1:] == (1, 1):
+                entry.update(code_stats(p.flatten().numpy()))
+            out[run.name] = entry
+    return out
 
 
-def fig_lines(mp, axis, ticks, xlabel, path):
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for r in ORDER:
-        if r not in mp:
+def theory(codes, test_psnr, Js, speeds, sigma_r, oracle_psnr):
+    """Predicted (Tendero & Morel Thm 1) vs measured RMSE ratio of the best
+    centred snapshot to each temporal code. Measured: 10^(dPSNR / 20) against
+    the best single exposure per cell (by test PSNR)."""
+    rows = []
+    for name, e in codes.items():
+        J, cap = RUN_NAME.match(name).groups()
+        J = float(J)
+        p = np.array(e["pattern"])
+        if p.shape[1:] != (1, 1) or cap not in test_psnr:
             continue
-        v = np.nanmean(mp[r], axis=2 - axis)               # mean over the other condition
-        mu, sd = v.mean(0), v.std(0)
-        style = "-" if r in LEARNED else "--" if r in SINGLES else ":"
-        ax.errorbar(ticks, mu, yerr=sd if len(v) > 1 else None, label=r, ls=style, marker="o", ms=3, capsize=2)
-    if axis == 0:
+        i = Js.index(J)
+        for j, v in enumerate(speeds):
+            pred = gain_over_best_snapshot(p.ravel(), J, v, sigma_r)
+            meas = 10 ** ((test_psnr[cap][i, j] - oracle_psnr[i, j]) / 20)
+            rows.append({"run": name, "capture": cap, "J": J, "speed": v, "code": "".join(map(str, p.ravel())),
+                         "pred_ratio": pred, "meas_ratio": float(meas)})
+    return rows
+
+
+# -- figures --------------------------------------------------------------------
+STYLE = {"single_1": ("C0", ":"), "single_2": ("C1", ":"), "single_4": ("C2", ":"), "single_8": ("C3", ":"),
+         "burst": ("C4", "--"), "flutter": ("C5", "--"), "temporal_det": ("C6", "-"), "temporal_rec": ("C7", "-"),
+         "pixel_det": ("C8", "-"), "pixel_rec": ("C9", "-"), "tuned": ("k", "-."), "sharp": ("grey", "-")}
+
+
+def fig_map_vs_J(test, boot, Js, speeds, sharp, path):
+    fig, axes = plt.subplots(1, len(speeds), figsize=(3.1 * len(speeds), 3.4), sharey=True)
+    for j, (ax, v) in enumerate(zip(np.atleast_1d(axes), speeds)):
+        for c in CAPTURES + ["tuned"]:
+            if c not in test:
+                continue
+            col, ls = STYLE[c]
+            y = test[c][:, j]
+            err = None
+            if c in CAPTURES:
+                b = [ci(boot(c, J, v)) for J in Js]
+                err = np.abs(np.array(b).T - y)
+            ax.errorbar(Js, y, yerr=err, color=col, ls=ls, marker="o", ms=3, capsize=2, lw=1.2, label=c)
+        if sharp is not None:
+            ax.axhline(sharp, color="grey", lw=0.8, ls="-", label="sharp target")
         ax.set_xscale("log")
-    ax.set_xlabel(xlabel)
-    ax.set_ylabel("mAP@50")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=7, ncol=2)
+        ax.set_title(f"v = {v:g} px/frame", fontsize=9)
+        ax.set_xlabel("J (e- / pixel / frame)")
+        ax.grid(alpha=0.3)
+    np.atleast_1d(axes)[0].set_ylabel("test mAP@50")
+    np.atleast_1d(axes)[-1].legend(fontsize=6, loc="lower right")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
 
-def fig_winner(mp, lights, speeds, path):
-    runs = [r for r in ORDER if r in mp]
-    mean = np.stack([mp[r].mean(0) for r in runs])         # [runs, L, V]
-    win = mean.argmax(0)
-    cmap = plt.get_cmap("tab20", len(runs))
-    fig, ax = plt.subplots(figsize=(6.5, 4.5))
-    ax.imshow(win, cmap=cmap, vmin=-0.5, vmax=len(runs) - 0.5, origin="lower")
-    for i in range(len(lights)):
-        for j in range(len(speeds)):
-            ax.text(j, i, f"{runs[win[i, j]]}\n{mean[win[i, j], i, j]:.2f}", ha="center", va="center", fontsize=7)
+def fig_winner(test, best, ties, Js, speeds, path):
+    caps = [c for c in CAPTURES if c in test]
+    win = np.full((len(Js), len(speeds)), np.nan)
+    fig, ax = plt.subplots(figsize=(1.5 * len(speeds) + 1.5, 0.8 * len(Js) + 1.2))
+    for (i, j), b in best.items():
+        win[i, j] = caps.index(b)
+        tied = f"\n+{len(ties[i, j])} tied" if ties[i, j] else ""
+        ax.text(j, i, f"{b}\n{test[b][i, j]:.3f}{tied}", ha="center", va="center", fontsize=6.5)
+    ax.imshow(win, cmap=plt.get_cmap("tab10", len(caps)), vmin=-0.5, vmax=len(caps) - 0.5,
+              origin="lower", alpha=0.6)
     ax.set_xticks(range(len(speeds)), [f"{v:g}" for v in speeds])
-    ax.set_yticks(range(len(lights)), [f"{l:g}" for l in lights])
+    ax.set_yticks(range(len(Js)), [f"{J:g}" for J in Js])
     ax.set_xlabel("speed (px / frame)")
-    ax.set_ylabel("light (e- / slot)")
-    ax.set_title("best capture per cell (mAP@50)")
+    ax.set_ylabel("J")
+    ax.set_title("best capture per cell (test mAP@50)", fontsize=9)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
 
-def tuned_single(mp, per="cell"):
-    """Best single exposure per (light, speed) cell (oracle), or per light row
-    (auto-exposure: a camera can meter light but chooses before seeing motion)."""
-    s = np.stack([mp[r].mean(0) for r in SINGLES if r in mp])        # [singles, L, V]
-    if per == "cell":
-        return s.max(0)
-    best = s.mean(2).argmax(0)                                        # per light row
-    return np.stack([s[best[i], i] for i in range(s.shape[1])])
-
-
-def fig_gain(mp, lights, speeds, path):
-    """Learned code minus the per-cell best single exposure (an oracle-tuned baseline)."""
-    tuned = tuned_single(mp, "cell")
-    learned = [r for r in LEARNED if r in mp]
-    cols = min(4, len(learned))
-    rows = -(-len(learned) // cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(3.2 * cols, 3.2 * rows), squeeze=False)
-    for ax in axes.flat[len(learned):]:
+def fig_gain(g, Js, speeds, title, path):
+    caps = list(g)
+    cols = min(3, len(caps))
+    rows = -(-len(caps) // cols)
+    fig, axes = plt.subplots(rows, cols, figsize=(3.3 * cols, (0.45 * len(Js) + 0.9) * rows), squeeze=False)
+    for ax in axes.flat[len(caps):]:
         ax.axis("off")
-    for ax, r in zip(axes.flat, learned):
-        d = mp[r].mean(0) - tuned
-        im = ax.imshow(d, cmap="RdBu", vmin=-0.15, vmax=0.15, origin="lower")
-        for i in range(len(lights)):
+    lim = max(0.02, np.nanmax([np.nanmax(np.abs(d)) for d, _, _ in g.values()]))
+    for ax, c in zip(axes.flat, caps):
+        d, lo, hi = g[c]
+        im = ax.imshow(d, cmap="RdBu", vmin=-lim, vmax=lim, origin="lower")
+        for i in range(len(Js)):
             for j in range(len(speeds)):
-                ax.text(j, i, f"{d[i, j]:+.2f}", ha="center", va="center", fontsize=7)
+                sig = "*" if (lo[i, j] > 0 or hi[i, j] < 0) else ""
+                ax.text(j, i, f"{d[i, j]:+.3f}{sig}", ha="center", va="center", fontsize=6.5)
         ax.set_xticks(range(len(speeds)), [f"{v:g}" for v in speeds])
-        ax.set_yticks(range(len(lights)), [f"{l:g}" for l in lights])
-        ax.set_title(r, fontsize=9)
-        ax.set_xlabel("speed")
+        ax.set_yticks(range(len(Js)), [f"{J:g}" for J in Js])
+        ax.set_title(c, fontsize=9)
+    for ax in axes[-1]:
+        ax.set_xlabel("speed (px / frame)")
     for ax in axes[:, 0]:
-        ax.set_ylabel("light")
-    fig.colorbar(im, ax=axes.ravel().tolist(), shrink=0.8, label="mAP@50 - best single exposure")
+        ax.set_ylabel("J")
+    fig.colorbar(im, ax=axes.ravel().tolist(), shrink=0.8, label=title)
     fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
-@torch.no_grad()
-def fig_examples(seed_dir, runs, conds, path, n_candidates=24):
-    """One test crop (the one with most pseudo-boxes among a few), every run, given (light, speed)."""
-    cfg0 = torch.load(seed_dir / runs[0] / "ckpt_last.pt", map_location="cpu", weights_only=False)["cfg"]
-    dt, crop, M = cfg0["detector"], cfg0["data"]["crop"], cfg0["sim"]["M"]
-    det = FrozenDetector(dt["arch"], True, dt["min_size"], dt["max_size"]).eval()
-    ds = NFSPanFrames(cfg0["data"]["root"], "test", crop, 18, stride=8)
-    idx = torch.randperm(len(ds), generator=torch.Generator().manual_seed(0))[:n_candidates]
-    raws = torch.stack([ds[int(i)] for i in idx])
-    zero = torch.zeros(len(raws))
-    _, sharp = pan_subframes(raws, zero, zero, 2, crop)
-    labels = det.pseudo_label(sharp, dt["score_thr"])
-    k = max(range(len(labels)), key=lambda i: len(labels[i]["boxes"]))
-    raw, angle = raws[k:k + 1], torch.tensor([0.6])
-
-    def show(img, boxes=None):
-        img = (img.clamp(0, 1) * 255).byte()
-        if boxes is not None and len(boxes):
-            img = draw_bounding_boxes(img, boxes, colors="lime", width=2)
-        return img.permute(1, 2, 0).numpy()
-
-    models = {r: load_run(seed_dir / r, "cpu") for r in runs}
-    fig, axes = plt.subplots(len(conds) * 2, len(runs) + 1, figsize=(1.9 * (len(runs) + 1), 4 * len(conds)))
-    for c, (light, speed) in enumerate(conds):
-        sub, target = pan_subframes(raw, torch.tensor([speed]), angle, M, crop)
-        axes[2 * c, 0].imshow(show(target[0], labels[k]["boxes"]))
-        axes[2 * c, 0].set_title("sharp + labels", fontsize=8)
-        axes[2 * c + 1, 0].axis("off")
-        axes[2 * c + 1, 0].text(0.5, 0.5, f"light {light:g}\nspeed {speed:g}", ha="center", va="center")
-        for j, r in enumerate(runs, 1):
-            _, camera, decoder, _ = models[r]
-            torch.manual_seed(c)
-            y = camera(sub, torch.tensor([light]), noise="poisson", speed=torch.tensor([speed]))
-            recon = decoder(y).clamp(0, 1)
-            p = det.predict(recon)[0]
-            keep = p["scores"] >= dt["score_thr"]
-            axes[2 * c, j].imshow(show(y[0, :3] ** (1 / 2.2)))
-            axes[2 * c, j].set_title(r, fontsize=8)
-            axes[2 * c + 1, j].imshow(show(recon[0], p["boxes"][keep]))
-    for ax in axes.flat:
-        ax.set_xticks([])
-        ax.set_yticks([])
-    axes[0, 1].set_ylabel("capture", fontsize=8)
-    axes[1, 1].set_ylabel("recon + det", fontsize=8)
+def fig_theory(rows, path):
+    fig, ax = plt.subplots(figsize=(4.2, 4))
+    for cap in sorted({r["capture"] for r in rows}):
+        rr = [r for r in rows if r["capture"] == cap and r["pred_ratio"] > 0]
+        col, _ = STYLE[cap]
+        ax.scatter([r["pred_ratio"] for r in rr], [r["meas_ratio"] for r in rr], s=12, color=col, label=cap)
+    lims = [0.3, 1.5]
+    ax.plot(lims, lims, "k:", lw=0.8)
+    ax.axvline(1, color="grey", lw=0.5)
+    ax.axhline(1, color="grey", lw=0.5)
+    ax.set_xlabel("predicted RMSE ratio (Tendero & Morel)")
+    ax.set_ylabel("measured RMSE ratio (PSNR)")
+    ax.set_title("> 1: code beats the best snapshot", fontsize=9)
+    ax.legend(fontsize=7)
     fig.tight_layout()
-    fig.savefig(path, dpi=120)
+    fig.savefig(path, dpi=150)
     plt.close(fig)
 
 
-def summary(mp, ps, lights, speeds, codes, seeds, path):
-    runs = [r for r in ORDER if r in mp]
-    mean = lambda x: x.reshape(len(x), -1).mean(1)           # grid mean per seed
-    lines = [f"# Pan setting, seeds {seeds}", "",
-             "Grid mean over light {} x speed {} (test split, Poisson noise). "
-             "mean +- std over seeds.".format([f"{l:g}" for l in lights], [f"{v:g}" for v in speeds]), "",
-             "| run | mAP@50 | PSNR (dB) | code (seed 0) |", "|---|---|---|---|"]
-    c0 = codes.get(str(seeds[0]), {})
-    for r in sorted(runs, key=lambda r: -mean(mp[r]).mean()):
-        m, p = mean(mp[r]), mean(ps[r])
-        code = (code_string(c0[r]) if r in c0 else
-                f"{sum(k.startswith(r + '[') for k in c0)} bins, see codes.json" if any(k.startswith(r + "[") for k in c0)
-                else "-")
-        lines.append(f"| {r} | {m.mean():.3f} +- {m.std():.3f} | {p.mean():.2f} +- {p.std():.2f} | `{code}` |")
-    for name, per in (("auto-exposure single (best per light)", "light"), ("oracle single (best per cell)", "cell")):
-        lines.append(f"| *{name}* | {tuned_single(mp, per).mean():.3f} | | |")
-    stackm = np.stack([mp[r].mean(0) for r in runs])
-    lines += ["", "Best run per cell (rows light, cols speed " + str([f"{v:g}" for v in speeds]) + "):", "",
-              "| light | " + " | ".join(f"v={v:g}" for v in speeds) + " |",
-              "|---" * (len(speeds) + 1) + "|"]
-    for i, l in enumerate(lights):
-        lines.append(f"| {l:g} | " + " | ".join(f"{runs[stackm[:, i, j].argmax()]} {stackm[:, i, j].max():.2f}"
-                                               for j in range(len(speeds))) + " |")
-    Path(path).write_text("\n".join(lines) + "\n")
+def fig_codes(codes, Js, path):
+    learned = [c for c in LEARNED if any(f"J{J:g}_{c}" in codes for J in Js)]
+    if not learned:
+        return
+    fig, axes = plt.subplots(len(Js), len(learned), figsize=(2.6 * len(learned), 0.9 * len(Js) + 0.8),
+                             squeeze=False)
+    for i, J in enumerate(Js):
+        for k, c in enumerate(learned):
+            ax = axes[i, k]
+            e = codes.get(f"J{J:g}_{c}")
+            if e is not None:
+                p = np.array(e["pattern"])
+                ax.imshow(p.reshape(len(p), -1).T, cmap="Greys", vmin=0, vmax=1, aspect="auto",
+                          interpolation="nearest")
+            ax.set_xticks([])
+            ax.set_yticks([])
+            if i == 0:
+                ax.set_title(c, fontsize=9)
+            if k == 0:
+                ax.set_ylabel(f"J={J:g}", rotation=0, ha="right", va="center", fontsize=8)
+    fig.supxlabel("time slot (black = open); rows within a panel = pixels of the tile", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+# -- summary ----------------------------------------------------------------------
+def md_grid(a, Js, speeds, fmt="{:.3f}"):
+    lines = ["| J | " + " | ".join(f"v={v:g}" for v in speeds) + " |", "|---" * (len(speeds) + 1) + "|"]
+    for i, J in enumerate(Js):
+        lines.append(f"| {J:g} | " + " | ".join(fmt.format(x) if not isinstance(x, float) or not np.isnan(x)
+                                               else "-" for x in a[i]) + " |")
+    return lines
+
+
+def summary(test, val, psnr, g_tuned, g_oracle, best, ties, tuned_k, oracle_k, Js, speeds,
+            sharp, seeds, taus, theory_rows, path):
+    L = ["# Setting A: BDD100K daytime + synthetic uniform motion", "",
+         f"Test split, Poisson noise, sigma_r = 2, M = 8. J = mean e- per pixel per full-open frame; "
+         f"v = px of motion per frame. 95% CIs: image-level bootstrap, paired across captures.", ""]
+    if sharp is not None:
+        L += [f"Sharp-target reference mAP@50: **{sharp:.3f}**", ""]
+    L += ["## Tuned single exposure (chosen on val)", "",
+          "| J | tuned k (per J) | oracle k per speed " + str([f"{v:g}" for v in speeds]) + " |", "|---|---|---|"]
+    for i, J in enumerate(Js):
+        L.append(f"| {J:g} | {SINGLES[tuned_k[i]]} | " + ", ".join(SINGLES[k] for k in oracle_k[i]) + " |")
+    L += ["", "## Grid-mean test mAP@50 and PSNR", "", "| capture | mAP@50 | PSNR (dB) |", "|---|---|---|"]
+    for c in sorted([c for c in CAPTURES + BASELINES if c in test], key=lambda c: -np.nanmean(test[c])):
+        p = f"{np.nanmean(psnr[c]):.2f}" if c in psnr else ""
+        L.append(f"| {c} | {np.nanmean(test[c]):.3f} | {p} |")
+    for c in [c for c in CAPTURES + BASELINES if c in test]:
+        L += ["", f"### {c}: test mAP@50", ""] + md_grid(test[c], Js, speeds)
+    for name, g in (("tuned-per-J single (main)", g_tuned), ("per-cell oracle single (upper bound)", g_oracle)):
+        L += ["", f"## Gain over the {name}", "",
+              "mAP@50 difference [95% paired CI]; * = CI excludes 0.", ""]
+        for c, (d, lo, hi) in g.items():
+            cells = [[f"{d[i, j]:+.3f} [{lo[i, j]:+.3f}, {hi[i, j]:+.3f}]"
+                      + ("*" if lo[i, j] > 0 or hi[i, j] < 0 else "") for j in range(len(speeds))]
+                     for i in range(len(Js))]
+            L += [f"**{c}**", ""] + md_grid(cells, Js, speeds, "{}") + [""]
+    L += ["## Winner per cell (ties: paired CI of the difference contains 0)", ""]
+    cells = [[(f"{best[i, j]}" + (f" (= {', '.join(ties[i, j])})" if ties[i, j] else "")) if (i, j) in best else "-"
+              for j in range(len(speeds))] for i in range(len(Js))]
+    L += md_grid(cells, Js, speeds, "{}")
+    L += ["", "## Does PSNR rank captures like mAP? (Kendall tau-b over captures x speeds, per J)", "",
+          "| J | tau |", "|---|---|"] + [f"| {J:g} | {t:+.2f} |" for J, t in zip(Js, taus)]
+    if theory_rows:
+        pr = np.array([r["pred_ratio"] for r in theory_rows])
+        me = np.array([r["meas_ratio"] for r in theory_rows])
+        ok = pr > 0
+        L += ["", "## Tendero & Morel prediction (temporal codes)", "",
+              f"{len(theory_rows)} (code, J, v) points; predicted ratio > 1 at {int((pr > 1).sum())}, "
+              f"measured > 1 at {int((me > 1).sum())}; Kendall tau(pred, meas) = "
+              f"{kendall_tau(pr[ok], me[ok]):+.2f} over invertible codes. Full table: theory.csv."]
+    if seeds:
+        L += ["", "## Seed spread (test mAP@50, mean +- std over seeds)", "",
+              "| capture | J | " + " | ".join(f"v={v:g}" for v in speeds) + " | seeds |",
+              "|---|---|" + "---|" * (len(speeds) + 1)]
+        for (c, J), a in sorted(seeds.items()):
+            if len(a) < 2:
+                continue
+            a = np.stack(a)
+            L.append(f"| {c} | {J:g} | " + " | ".join(f"{m:.3f} +- {s:.3f}" for m, s in
+                                                    zip(a.mean(0), a.std(0, ddof=1))) + f" | {len(a)} |")
+    Path(path).write_text("\n".join(L) + "\n")
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs_root", required=True)
-    ap.add_argument("--prefix", default="pan_s")
-    ap.add_argument("--seeds", nargs="+", type=int, default=[0])
-    ap.add_argument("--out", default="results/pan")
-    ap.add_argument("--no_examples", action="store_true")
+    ap.add_argument("--roots", nargs="+", required=True, help="main grid first, then extra seeds")
+    ap.add_argument("--out", default="results/settingA")
+    ap.add_argument("--n_boot", type=int, default=1000)
+    ap.add_argument("--no_codes", action="store_true", help="skip loading checkpoints")
     args = ap.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    root = Path(args.runs_root)
-    seeds = [s for s in args.seeds if (root / f"{args.prefix}{s}" / "eval.csv").exists()]
-    grids, codes = [], {}
-    for s in seeds:
-        d = root / f"{args.prefix}{s}"
-        shutil.copy(d / "eval.csv", out / f"eval_s{s}.csv")
-        g, lights, speeds = read_grid(d / "eval.csv")
-        grids.append(g)
-        codes[str(s)] = codes_of(d, ORDER)
-    (out / "codes.json").write_text(json.dumps(codes, indent=1) + "\n")
+    root = Path(args.roots[0])
+    rows = read_root(root)
+    if not rows:
+        raise SystemExit(f"no main-grid eval rows under {root}")
+    with open(out / "eval.csv", "w", newline="") as f:
+        keys = [k for k in rows[0] if k != "capture"]
+        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
 
-    runs = [r for r in ORDER if all(r in g["map50"] for g in grids)]
-    mp, ps = stack(grids, "map50", runs), stack(grids, "psnr", runs)
-    summary(mp, ps, lights, speeds, codes, seeds, out / "summary.md")
-    fig_codes(codes[str(seeds[0])], out / "fig_codes.png")
-    fig_lines(mp, 0, lights, "light (e- / slot, white pixel)", out / "fig_map_vs_light.png")
-    fig_lines(mp, 1, speeds, "speed (px / frame)", out / "fig_map_vs_speed.png")
-    fig_winner(mp, lights, speeds, out / "fig_winner_map.png")
-    fig_gain(mp, lights, speeds, out / "fig_gain_vs_tuned_single.png")
-    if not args.no_examples:
-        fig_examples(root / f"{args.prefix}{seeds[0]}", runs, [(3.0, 16.0), (30.0, 32.0)],
-                     out / "fig_examples.png")
-    print(f"seeds {seeds} -> {out}")
+    Js, speeds, test = table(rows, "test")
+    _, _, val = table(rows, "val")
+    _, _, psnr = table(rows, "test", "psnr")
+    tuned_k, oracle_k = select_singles(val)
+    add_baselines(test, tuned_k, oracle_k)
+    add_baselines(psnr, tuned_k, oracle_k)
+    oracle_psnr = np.nanmax(np.stack([psnr[c] for c in SINGLES]), 0)
+
+    sharp = None
+    if (root / "sharp.csv").exists():
+        sharp = next((float(r["map50"]) for r in csv.DictReader(open(root / "sharp.csv")) if r["split"] == "test"), None)
+
+    boot = Boot(root, args.n_boot)
+    g_tuned = gains(test, boot, Js, speeds, "tuned", tuned_k, oracle_k)
+    g_oracle = gains(test, boot, Js, speeds, "oracle", tuned_k, oracle_k)
+    best, ties = winners(test, boot, Js, speeds)
+    taus = [kendall_tau(np.array([psnr[c][i] for c in CAPTURES if c in psnr]).ravel(),
+                        np.array([test[c][i] for c in CAPTURES if c in test]).ravel()) for i in range(len(Js))]
+
+    seeds = {}
+    for r in args.roots:
+        rJs, rv, t = table(read_root(r), "test")
+        if rv != speeds:
+            continue
+        for c, a in t.items():
+            for i, J in enumerate(rJs):
+                if not np.isnan(a[i]).any():
+                    seeds.setdefault((c, J), []).append(a[i])
+
+    codes, theory_rows = {}, []
+    if not args.no_codes:
+        codes = codes_of(root, Js)
+        (out / "codes.json").write_text(json.dumps(codes, indent=1) + "\n")
+        sigma_r = float(rows[0]["sigma_read"])
+        theory_rows = theory(codes, psnr, Js, speeds, sigma_r, oracle_psnr)
+        if theory_rows:
+            with open(out / "theory.csv", "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(theory_rows[0]))
+                w.writeheader()
+                w.writerows(theory_rows)
+            fig_theory(theory_rows, out / "fig_theory.png")
+        fig_codes(codes, Js, out / "fig_codes.png")
+
+    summary(test, val, psnr, g_tuned, g_oracle, best, ties, tuned_k, oracle_k, Js, speeds,
+            sharp, seeds, taus, theory_rows, out / "summary.md")
+    fig_map_vs_J(test, boot, Js, speeds, sharp, out / "fig_map_vs_J.png")
+    fig_winner(test, best, ties, Js, speeds, out / "fig_winner_map.png")
+    fig_gain(g_tuned, Js, speeds, "mAP@50 - tuned-per-J single", out / "fig_gain_tuned.png")
+    fig_gain(g_oracle, Js, speeds, "mAP@50 - oracle single", out / "fig_gain_oracle.png")
+    print(f"{len(rows)} rows, J {Js}, speeds {speeds} -> {out}")
 
 
 if __name__ == "__main__":
