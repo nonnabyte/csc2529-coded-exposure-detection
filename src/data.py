@@ -130,8 +130,11 @@ class NFSClips(Dataset):
 
 
 def bdd_labels(root, official_split):
-    """{image name: record} from the det_20 label JSON of one official split."""
+    """{image name: record} from the det_20 label JSON of one official split, or
+    the 2018 per-image labels merged into the same format (scripts/bdd_merge_labels.py)."""
     path = Path(root) / "labels" / "det_20" / f"det_{official_split}.json"
+    if not path.exists():
+        path = Path(root) / "labels" / "merged" / f"det_{official_split}.json"
     return {r["name"]: r for r in json.loads(path.read_text())}
 
 
