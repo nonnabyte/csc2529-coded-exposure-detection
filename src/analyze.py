@@ -12,8 +12,8 @@ Later roots only add seed spread. Writes to --out:
   theory.csv              Tendero & Morel predicted vs measured RMSE ratio, temporal codes
   fig_map_vs_J.png        mAP@50 vs J per speed, 95% bootstrap CIs
   fig_winner_map.png      best capture per (J, v) on test, ties = paired CI contains 0
-  fig_gain_tuned.png      learned - tuned-per-J single exposure, paired CI
-  fig_gain_oracle.png     learned - per-(J, v) oracle single exposure
+  fig_gain_<ref>.png      capture - baseline, paired CI; ref = tuned / oracle single exposure,
+                          and tuned_det / oracle_det (single exposure + detection-trained decoder)
   fig_theory.png          predicted vs measured RMSE ratio to the best snapshot
   fig_codes.png           learned codes per J
 
@@ -43,7 +43,8 @@ FIXED = SINGLES + ["burst", "flutter"]
 LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec"]
 SINGLES_DET = [f"single_{k}_det" for k in (1, 2, 3, 4, 8)]   # control: fixed code, detection-trained decoder
 CAPTURES = FIXED + LEARNED + SINGLES_DET
-BASELINES = ["tuned", "oracle"]                 # derived from SINGLES
+POOLS = {"tuned": SINGLES, "oracle": SINGLES, "tuned_det": SINGLES_DET, "oracle_det": SINGLES_DET}
+BASELINES = ["tuned", "oracle", "tuned_det", "oracle_det"]
 RUN_NAME = re.compile(r"^J(\d+(?:\.\d+)?)_(.+)$")
 METRICS = ("map50", "map50_small", "map50_medium", "map50_large", "psnr", "ssim")
 
@@ -105,25 +106,31 @@ def ci(x):
 
 # -- baselines ------------------------------------------------------------------
 def select_singles(val):
-    """-> tuned k index per J [nJ], oracle k index per (J, v) [nJ, nV] (on val)."""
-    s = np.stack([val[c] for c in SINGLES])                   # [k, nJ, nV]
-    s = np.where(np.isnan(s), -np.inf, s)
-    return s.mean(2).argmax(0), s.argmax(0)
+    """-> {baseline: [nJ][nV] chosen single capture} on val. tuned_*: one k per J
+    (best mean over speeds); oracle_*: one k per (J, v)."""
+    sel = {}
+    for name, pool in POOLS.items():
+        if not all(c in val for c in pool):
+            continue
+        s = np.stack([val[c] for c in pool])                  # [k, nJ, nV]
+        s = np.where(np.isnan(s), -np.inf, s)
+        nJ, nV = s.shape[1:]
+        if name.startswith("tuned"):
+            k = s.mean(2).argmax(0)
+            sel[name] = [[pool[k[i]]] * nV for i in range(nJ)]
+        else:
+            k = s.argmax(0)
+            sel[name] = [[pool[k[i, j]] for j in range(nV)] for i in range(nJ)]
+    return sel
 
 
-def add_baselines(test, tuned_k, oracle_k):
-    s = np.stack([test[c] for c in SINGLES])
-    nJ, nV = s.shape[1:]
-    test["tuned"] = np.stack([s[tuned_k[i], i] for i in range(nJ)])
-    test["oracle"] = np.array([[s[oracle_k[i, j], i, j] for j in range(nV)] for i in range(nJ)])
+def add_baselines(table, sel):
+    for name, choice in sel.items():
+        table[name] = np.array([[table[c][i, j] for j, c in enumerate(row)] for i, row in enumerate(choice)])
 
 
-def baseline_capture(name, i, j, tuned_k, oracle_k):
-    if name == "tuned":
-        return SINGLES[tuned_k[i]]
-    if name == "oracle":
-        return SINGLES[oracle_k[i, j]]
-    return name
+def baseline_capture(name, i, j, sel):
+    return sel[name][i][j] if name in sel else name
 
 
 # -- statistics -----------------------------------------------------------------
@@ -139,15 +146,15 @@ def kendall_tau(x, y):
     return float((dx * dy).sum() / denom) if denom > 0 else np.nan
 
 
-def gains(test, boot, Js, speeds, ref, tuned_k, oracle_k):
-    """-> {learned: (delta [nJ, nV], lo, hi)} of learned - ref with paired CIs."""
+def gains(test, boot, Js, speeds, ref, sel, caps):
+    """-> {capture: (delta [nJ, nV], lo, hi)} of capture - ref with paired CIs."""
     out = {}
-    for c in [c for c in LEARNED + SINGLES_DET + ["burst", "flutter"] if c in test]:
+    for c in [c for c in caps if c in test]:
         d = test[c] - test[ref]
         lo, hi = np.full_like(d, np.nan), np.full_like(d, np.nan)
         for i, J in enumerate(Js):
             for j, v in enumerate(speeds):
-                a, b = boot(c, J, v), boot(baseline_capture(ref, i, j, tuned_k, oracle_k), J, v)
+                a, b = boot(c, J, v), boot(baseline_capture(ref, i, j, sel), J, v)
                 if a is not None and b is not None:
                     lo[i, j], hi[i, j] = ci(a - b)
         out[c] = (d, lo, hi)
@@ -217,14 +224,14 @@ def theory(codes, test_psnr, Js, speeds, sigma_r, oracle_psnr):
 # -- figures --------------------------------------------------------------------
 STYLE = {"single_1": ("C0", ":"), "single_2": ("C1", ":"), "single_4": ("C2", ":"), "single_8": ("C3", ":"),
          "burst": ("C4", "--"), "flutter": ("C5", "--"), "temporal_det": ("C6", "-"), "temporal_rec": ("C7", "-"),
-         "pixel_det": ("C8", "-"), "pixel_rec": ("C9", "-"), "tuned": ("k", "-."), "sharp": ("grey", "-"),
+         "pixel_det": ("C8", "-"), "pixel_rec": ("C9", "-"), "tuned": ("k", "-."), "tuned_det": ("k", "-"), "sharp": ("grey", "-"),
          **{f"single_{k}_det": (c, (0, (5, 1))) for k, c in zip((1, 2, 3, 4, 8), ("C0", "C1", "olive", "C2", "C3"))}}
 
 
 def fig_map_vs_J(test, boot, Js, speeds, sharp, path):
     fig, axes = plt.subplots(1, len(speeds), figsize=(3.1 * len(speeds), 3.4), sharey=True)
     for j, (ax, v) in enumerate(zip(np.atleast_1d(axes), speeds)):
-        for c in CAPTURES + ["tuned"]:
+        for c in CAPTURES + ["tuned", "tuned_det"]:
             if c not in test:
                 continue
             col, ls = STYLE[c]
@@ -348,27 +355,33 @@ def md_grid(a, Js, speeds, fmt="{:.3f}"):
     return lines
 
 
-def summary(test, val, psnr, g_tuned, g_oracle, best, ties, tuned_k, oracle_k, Js, speeds,
-            sharp, seeds, taus, theory_rows, path):
+def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus, theory_rows, path):
     L = ["# Setting A: BDD100K daytime + synthetic uniform motion", "",
          f"Test split, Poisson noise, sigma_r = 2, M = 8. J = mean e- per pixel per full-open frame; "
          f"v = px of motion per frame. 95% CIs: image-level bootstrap, paired across captures.", ""]
     if sharp is not None:
         L += [f"Sharp-target reference mAP@50: **{sharp:.3f}**", ""]
-    L += ["## Tuned single exposure (chosen on val)", "",
-          "| J | tuned k (per J) | oracle k per speed " + str([f"{v:g}" for v in speeds]) + " |", "|---|---|---|"]
+    L += ["## Single-exposure baselines (chosen on val)", "",
+          "tuned: one k per J; oracle: one k per (J, v). *_det: the decoder is trained with the "
+          "detection loss too (same losses as the learned *_det codes).", "",
+          "| J | " + " | ".join(f"{n}" + (" " + str([f"{v:g}" for v in speeds]) if n.startswith("oracle") else "")
+                               for n in sel) + " |", "|---" * (len(sel) + 1) + "|"]
     for i, J in enumerate(Js):
-        L.append(f"| {J:g} | {SINGLES[tuned_k[i]]} | " + ", ".join(SINGLES[k] for k in oracle_k[i]) + " |")
+        L.append(f"| {J:g} | " + " | ".join(sel[n][i][0] if n.startswith("tuned") else ", ".join(sel[n][i])
+                                           for n in sel) + " |")
     L += ["", "## Grid-mean test mAP@50 and PSNR", "", "| capture | mAP@50 | PSNR (dB) |", "|---|---|---|"]
     for c in sorted([c for c in CAPTURES + BASELINES if c in test], key=lambda c: -np.nanmean(test[c])):
         p = f"{np.nanmean(psnr[c]):.2f}" if c in psnr else ""
         L.append(f"| {c} | {np.nanmean(test[c]):.3f} | {p} |")
     for c in [c for c in CAPTURES + BASELINES if c in test]:
         L += ["", f"### {c}: test mAP@50", ""] + md_grid(test[c], Js, speeds)
-    for name, g in (("tuned-per-J single (main)", g_tuned), ("per-cell oracle single (upper bound)", g_oracle)):
-        L += ["", f"## Gain over the {name}", "",
+    titles = {"tuned": "tuned-per-J single", "oracle": "per-cell oracle single (upper bound)",
+              "tuned_det": "tuned-per-J single with a detection-trained decoder (main control)",
+              "oracle_det": "per-cell oracle single with a detection-trained decoder"}
+    for ref, gr in g.items():
+        L += ["", f"## Gain over the {titles[ref]}", "",
               "mAP@50 difference [95% paired CI]; * = CI excludes 0.", ""]
-        for c, (d, lo, hi) in g.items():
+        for c, (d, lo, hi) in gr.items():
             cells = [[f"{d[i, j]:+.3f} [{lo[i, j]:+.3f}, {hi[i, j]:+.3f}]"
                       + ("*" if lo[i, j] > 0 or hi[i, j] < 0 else "") for j in range(len(speeds))]
                      for i in range(len(Js))]
@@ -423,9 +436,9 @@ def main():
     Js, speeds, test = table(rows, "test")
     _, _, val = table(rows, "val")
     _, _, psnr = table(rows, "test", "psnr")
-    tuned_k, oracle_k = select_singles(val)
-    add_baselines(test, tuned_k, oracle_k)
-    add_baselines(psnr, tuned_k, oracle_k)
+    sel = select_singles(val)
+    add_baselines(test, sel)
+    add_baselines(psnr, sel)
     oracle_psnr = np.nanmax(np.stack([psnr[c] for c in SINGLES]), 0)
 
     sharp = None
@@ -433,8 +446,10 @@ def main():
         sharp = next((float(r["map50"]) for r in csv.DictReader(open(root / "sharp.csv")) if r["split"] == "test"), None)
 
     boot = Boot(root, args.n_boot)
-    g_tuned = gains(test, boot, Js, speeds, "tuned", tuned_k, oracle_k)
-    g_oracle = gains(test, boot, Js, speeds, "oracle", tuned_k, oracle_k)
+    g = {}
+    for ref in sel:
+        caps = LEARNED + (["burst", "flutter"] + SINGLES_DET if ref in ("tuned", "oracle") else [])
+        g[ref] = gains(test, boot, Js, speeds, ref, sel, caps)
     best, ties = winners(test, boot, Js, speeds)
     taus = [kendall_tau(np.array([psnr[c][i] for c in CAPTURES if c in psnr]).ravel(),
                         np.array([test[c][i] for c in CAPTURES if c in test]).ravel()) for i in range(len(Js))]
@@ -463,12 +478,12 @@ def main():
             fig_theory(theory_rows, out / "fig_theory.png")
         fig_codes(codes, Js, out / "fig_codes.png")
 
-    summary(test, val, psnr, g_tuned, g_oracle, best, ties, tuned_k, oracle_k, Js, speeds,
-            sharp, seeds, taus, theory_rows, out / "summary.md")
+    summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus, theory_rows,
+            out / "summary.md")
     fig_map_vs_J(test, boot, Js, speeds, sharp, out / "fig_map_vs_J.png")
     fig_winner(test, best, ties, Js, speeds, out / "fig_winner_map.png")
-    fig_gain(g_tuned, Js, speeds, "mAP@50 - tuned-per-J single", out / "fig_gain_tuned.png")
-    fig_gain(g_oracle, Js, speeds, "mAP@50 - oracle single", out / "fig_gain_oracle.png")
+    for ref, gr in g.items():
+        fig_gain(gr, Js, speeds, f"mAP@50 - {ref} single", out / f"fig_gain_{ref}.png")
     print(f"{len(rows)} rows, J {Js}, speeds {speeds} -> {out}")
 
 
