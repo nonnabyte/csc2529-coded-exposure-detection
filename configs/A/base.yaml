@@ -40,5 +40,4 @@ train:
   val_images: 100
   val_speeds: [0.0, 10.0]
   ckpt_every: 1000
-  keep_ckpts: [10000, 15000]  # extra snapshots in case the learning curve says fewer steps suffice
   clip: 1.0
