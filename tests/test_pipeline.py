@@ -163,6 +163,12 @@ def test_conditional_code_light_only_tiled():
     assert c.shape == (2, M, 8, 8) and torch.equal(c[:, :, :4, :4], c[:, :, 4:, 4:])
 
 
+def test_conditional_code_speed_only_at_fixed_J():
+    code = build_code({"type": "conditional", "light_bins": 1, "speed_bins": 4}, M, {"J": 30, "speed": [0, 20]})
+    J = torch.full((5,), 30.0)
+    assert code.bin_index(J, torch.tensor([0.0, 2.0, 5.0, 10.0, 20.0])).tolist() == [0, 0, 1, 2, 3]
+
+
 def test_burst_pays_read_noise_n_times():
     torch.manual_seed(0)
     n, sigma, light = M, 3.0, 50.0                  # one readout per slot, as in the plan

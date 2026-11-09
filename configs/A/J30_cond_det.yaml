@@ -1,0 +1,9 @@
+base: base.yaml
+name: J30_cond_det
+code:
+  type: conditional
+  light_bins: 1
+  speed_bins: 4
+  append_code: true
+sim:
+  J: 30

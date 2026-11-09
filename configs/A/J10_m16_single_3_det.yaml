@@ -1,0 +1,8 @@
+base: base.yaml
+name: J10_m16_single_3_det
+code:
+  type: single
+  length: 3
+sim:
+  M: 16
+  J: 10

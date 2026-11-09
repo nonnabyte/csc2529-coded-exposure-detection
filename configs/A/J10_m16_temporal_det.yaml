@@ -1,0 +1,7 @@
+base: base.yaml
+name: J10_m16_temporal_det
+code:
+  type: temporal
+sim:
+  M: 16
+  J: 10

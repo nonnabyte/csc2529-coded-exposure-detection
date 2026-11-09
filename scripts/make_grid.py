@@ -23,6 +23,19 @@ CAPTURES = {     # name: overrides; fixed captures train the decoder with the re
 # learned code from the task loss (the learned codes are mostly one open window;
 # k=3 is the window learned at J=10 and 30)
 DET_SINGLES = {f"single_{k}_det": {"code": {"type": "single", "length": k}} for k in (1, 2, 3, 4, 8)}
+# follow-ups at J in {10, 30, 100}, where the blur / noise trade-off bites (README, "why windows"):
+# a speed-aware code (one learned code per speed bin; the decoder sees the code),
+# M=16 (more possible codes) from random and flutter inits with matching M=16 windows,
+# and a fixed flutter code with a detection-trained decoder
+FOLLOW_J = [10, 30, 100]
+M16 = {"sim": {"M": 16}}
+FOLLOW = {
+    "cond_det": {"code": {"type": "conditional", "light_bins": 1, "speed_bins": 4, "append_code": True}},
+    "flutter_det": {"code": {"type": "flutter", "flutter_open": 0.5}},
+    "m16_temporal_det": {"code": {"type": "temporal"}, **M16},
+    "m16_flinit_det": {"code": {"type": "temporal", "init": "flutter"}, **M16},
+    **{f"m16_single_{k}_det": {"code": {"type": "single", "length": k}, **M16} for k in (2, 3, 4, 6, 8)},
+}
 
 
 def write(out_dir, name, over):
@@ -35,6 +48,9 @@ def main():
     for J in LIGHTS:
         for cap, over in {**CAPTURES, **DET_SINGLES}.items():
             write(out, f"J{J}_{cap}", {**over, "sim": {"J": J}})
+    for J in FOLLOW_J:
+        for cap, over in FOLLOW.items():
+            write(out, f"J{J}_{cap}", {**over, "sim": {**over.get("sim", {}), "J": J}})
     # learning-curve check (plan decision 3): J=30, long and temporal_det, 40k steps
     lc = {"train": {"steps": 40000, "keep_ckpts": [10000, 20000, 30000, 40000]}, "sim": {"J": 30}}
     write(out, "lc_J30_single_8", {**CAPTURES["single_8"], **lc})

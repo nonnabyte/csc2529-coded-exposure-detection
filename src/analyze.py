@@ -42,7 +42,9 @@ SINGLES = ["single_1", "single_2", "single_4", "single_8"]
 FIXED = SINGLES + ["burst", "flutter"]
 LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec"]
 SINGLES_DET = [f"single_{k}_det" for k in (1, 2, 3, 4, 8)]   # control: fixed code, detection-trained decoder
-CAPTURES = FIXED + LEARNED + SINGLES_DET
+FOLLOW = ["cond_det", "flutter_det", "m16_temporal_det", "m16_flinit_det"] + \
+    [f"m16_single_{k}_det" for k in (2, 3, 4, 6, 8)]                # J in {10, 30, 100} only
+CAPTURES = FIXED + LEARNED + SINGLES_DET + FOLLOW
 POOLS = {"tuned": SINGLES, "oracle": SINGLES, "tuned_det": SINGLES_DET, "oracle_det": SINGLES_DET}
 BASELINES = ["tuned", "oracle", "tuned_det", "oracle_det"]
 RUN_NAME = re.compile(r"^J(\d+(?:\.\d+)?)_(.+)$")
@@ -225,13 +227,14 @@ def theory(codes, test_psnr, Js, speeds, sigma_r, oracle_psnr):
 STYLE = {"single_1": ("C0", ":"), "single_2": ("C1", ":"), "single_4": ("C2", ":"), "single_8": ("C3", ":"),
          "burst": ("C4", "--"), "flutter": ("C5", "--"), "temporal_det": ("C6", "-"), "temporal_rec": ("C7", "-"),
          "pixel_det": ("C8", "-"), "pixel_rec": ("C9", "-"), "tuned": ("k", "-."), "tuned_det": ("k", "-"), "sharp": ("grey", "-"),
-         **{f"single_{k}_det": (c, (0, (5, 1))) for k, c in zip((1, 2, 3, 4, 8), ("C0", "C1", "olive", "C2", "C3"))}}
+         **{f"single_{k}_det": (c, (0, (5, 1))) for k, c in zip((1, 2, 3, 4, 8), ("C0", "C1", "olive", "C2", "C3"))},
+         **{c: ("purple", "-") for c in FOLLOW}}
 
 
 def fig_map_vs_J(test, boot, Js, speeds, sharp, path):
     fig, axes = plt.subplots(1, len(speeds), figsize=(3.1 * len(speeds), 3.4), sharey=True)
     for j, (ax, v) in enumerate(zip(np.atleast_1d(axes), speeds)):
-        for c in CAPTURES + ["tuned", "tuned_det"]:
+        for c in [c for c in CAPTURES if c not in FOLLOW] + ["tuned", "tuned_det"]:
             if c not in test:
                 continue
             col, ls = STYLE[c]
@@ -448,7 +451,7 @@ def main():
     boot = Boot(root, args.n_boot)
     g = {}
     for ref in sel:
-        caps = LEARNED + (["burst", "flutter"] + SINGLES_DET if ref in ("tuned", "oracle") else [])
+        caps = LEARNED + (["burst", "flutter"] + SINGLES_DET if ref in ("tuned", "oracle") else FOLLOW[:4])
         g[ref] = gains(test, boot, Js, speeds, ref, sel, caps)
     best, ties = winners(test, boot, Js, speeds)
     taus = [kendall_tau(np.array([psnr[c][i] for c in CAPTURES if c in psnr]).ravel(),

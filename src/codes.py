@@ -104,8 +104,11 @@ class ConditionalCode(nn.Module):
         return ((v - lo) / (hi - lo) * n).floor().long().clamp(0, n - 1)
 
     def bin_index(self, light, speed=None):
-        lo, hi = math.log(self.light_range[0]), math.log(self.light_range[1])
-        i = self._bin(light.log(), lo, hi, self.nl)
+        if self.nl == 1:                       # light fixed per run (Setting A): speed only
+            i = torch.zeros(light.shape, dtype=torch.long, device=light.device)
+        else:
+            lo, hi = math.log(self.light_range[0]), math.log(self.light_range[1])
+            i = self._bin(light.log(), lo, hi, self.nl)
         if self.ns == 1:
             return i
         if speed is None:
@@ -201,8 +204,10 @@ def build_code(cfg, M, sim=None):
         return LearnedCode(M, cfg.get("tile", 4), **init)
     if kind == "conditional":
         sim = sim or {}
+        J = sim.get("J")
+        light_range = cfg.get("light_range", J if isinstance(J, (list, tuple)) else (3, 3000))
         return ConditionalCode(M, cfg.get("tile"), cfg.get("light_bins", 3), cfg.get("speed_bins", 1),
-                               sim.get("J", (3, 3000)), sim.get("speed", (0, 20)), **init)
+                               light_range, sim.get("speed", (0, 20)), **init)
     if kind == "stagger":
         return FixedCode(stagger_pattern(M, cfg.get("tile", 4), cfg["length"]))
     if kind == "short":
