@@ -9,8 +9,13 @@ directions are sampled per image. The code is held fixed for the first
 `train.code_warmup` steps so the decoder can adapt before the code moves
 (DCE / Hu staged training, shortened). `code.freeze` + `code.init_from` retrain a
 decoder behind a code taken from another run (RQ2 code-only comparison).
+`decoder.type: none` feeds the tone-mapped capture to the detector directly, and
+`detector.trainable` fine-tunes the detector (the fine-tuned-detector baseline).
+`sim.motion: objects` moves each labelled object on its own (data.object_subframes)
+instead of panning the whole image.
 Resumes from <run_dir>/ckpt_last.pt if present; on SIGUSR1/SIGTERM it saves and
-exits so the sbatch wrapper can requeue.
+exits so the sbatch wrapper can requeue. The final checkpoint drops the optimizer
+state (disk quota).
 """
 import argparse
 import csv
@@ -27,9 +32,9 @@ from torch.utils.data import DataLoader, Subset
 
 from .capture import build_camera, expose, srgb_to_linear
 from .codes import open_fraction_penalty
-from .data import (BDDFrames, NFSClips, NFSPanFrames, collate_targets, pan_subframes,
-                   sample_conditions)
-from .decoder import UNet
+from .data import (BDDFrames, NFSClips, NFSPanFrames, collate_targets, object_subframes,
+                   pan_subframes, sample_conditions)
+from .decoder import build_decoder
 from .detector import FrozenDetector
 
 
@@ -107,6 +112,17 @@ def make_batch(raw, cfg, device, generator=None, speed=None):
     if setting == "video":
         lin = srgb_to_linear(raw)
         sub, tgt, v = lin, lin[:, sim["M"] // 2], None
+    elif sim.get("motion", "pan") == "objects":
+        # every labelled object gets its own speed and direction (in evaluation all
+        # objects move at the cell's speed); the background pans slowly
+        K = sim.get("max_objects", 8)
+        _, bg_v, bg_a = sample_conditions(B, 1.0, sim.get("bg_speed", [0.0, 4.0]), device, generator)
+        u = torch.rand(2, B, K, device=device, generator=generator)
+        lo, hi = sim["speed"]
+        obj_v = lo + (hi - lo) * u[0] if speed is None else torch.full((B, K), float(speed), device=device)
+        v = obj_v.mean(1)
+        sub, tgt = object_subframes(srgb_to_linear(raw), [t["boxes"] for t in targets], obj_v,
+                                    2 * math.pi * u[1], bg_v, bg_a, sim["M"])
     else:
         size = tuple(raw.shape[-2:]) if setting == "bdd" else cfg["data"]["crop"]
         sub, tgt = pan_subframes(srgb_to_linear(raw), v, angle, sim["M"], size)
@@ -122,7 +138,7 @@ def psnr(x, y):
 def build_detector(cfg):
     dt = cfg["detector"]
     return FrozenDetector(dt["arch"], dt.get("pretrained", True), dt["min_size"], dt["max_size"],
-                          dt.get("classes"))
+                          dt.get("classes"), dt.get("trainable", False))
 
 
 class Trainer:
@@ -137,7 +153,7 @@ class Trainer:
         sim, L, oc = cfg["sim"], cfg["loss"], cfg["code"]
         self.camera = build_camera(oc, sim["M"], sim["sigma_read"], sim).to(self.dev)
         dc = cfg["decoder"]
-        self.decoder = UNet(self.camera.in_channels, 3, dc["base"], dc["depth"]).to(self.dev)
+        self.decoder = build_decoder(cfg, self.camera).to(self.dev)
         self.detector = build_detector(cfg).to(self.dev)
 
         self.code = getattr(self.camera, "code", None)
@@ -146,25 +162,37 @@ class Trainer:
             self.code.load_state_dict({k[len("code."):]: v for k, v in src["camera"].items()
                                        if k.startswith("code.")})
         self.learn_code = self.code is not None and self.code.learnable and not oc.get("freeze", False)
-        groups = [{"params": self.decoder.parameters(), "lr": dc["lr"]}]
+        groups = []
+        if any(True for _ in self.decoder.parameters()):
+            groups.append({"params": list(self.decoder.parameters()), "lr": dc["lr"], "name": "decoder"})
+        if self.detector.trainable:
+            groups.append({"params": [p for p in self.detector.parameters() if p.requires_grad],
+                           "lr": cfg["detector"]["lr"], "name": "detector"})
         if self.learn_code:
-            groups.append({"params": self.code.parameters(), "lr": oc["lr"]})
+            groups.append({"params": list(self.code.parameters()), "lr": oc["lr"], "name": "code"})
         elif self.code is not None:
             self.code.requires_grad_(False)
         self.opt = torch.optim.Adam(groups)
+        self.code_group = next((g for g in self.opt.param_groups if g["name"] == "code"), None)
+        self.trained = [p for g in self.opt.param_groups if g["name"] != "code" for p in g["params"]]
         self.w_det, self.w_rec = L["det"], L["recon"]
         self.step = 0
         self.stop = False
         self._resume()
 
     # -- checkpointing -------------------------------------------------------
-    def _state(self):
-        return {"step": self.step, "cfg": self.cfg, "camera": self.camera.state_dict(),
-                "decoder": self.decoder.state_dict(), "opt": self.opt.state_dict()}
+    def _state(self, final=False):
+        s = {"step": self.step, "cfg": self.cfg, "camera": self.camera.state_dict(),
+             "decoder": self.decoder.state_dict()}
+        if self.detector.trainable:
+            s["detector"] = self.detector.state_dict()
+        if not final:
+            s["opt"] = self.opt.state_dict()
+        return s
 
-    def save(self, name="ckpt_last.pt"):
+    def save(self, name="ckpt_last.pt", final=False):
         tmp = self.run_dir / (name + ".tmp")
-        torch.save(self._state(), tmp)
+        torch.save(self._state(final), tmp)
         os.replace(tmp, self.run_dir / name)
 
     def _resume(self):
@@ -174,7 +202,10 @@ class Trainer:
         s = torch.load(path, map_location=self.dev, weights_only=False)
         self.camera.load_state_dict(s["camera"])
         self.decoder.load_state_dict(s["decoder"])
-        self.opt.load_state_dict(s["opt"])
+        if "detector" in s:
+            self.detector.load_state_dict(s["detector"])
+        if "opt" in s:
+            self.opt.load_state_dict(s["opt"])
         self.step = s["step"]
         print(f"resumed from {path} at step {self.step}", flush=True)
 
@@ -201,11 +232,11 @@ class Trainer:
         self.camera.train(); self.decoder.train()
         if self.learn_code:   # code held fixed during the decoder warm-up
             warm = self.step < self.cfg["train"].get("code_warmup", 0)
-            self.opt.param_groups[1]["lr"] = 0.0 if warm else self.cfg["code"]["lr"]
+            self.code_group["lr"] = 0.0 if warm else self.cfg["code"]["lr"]
         total, terms, recon = self.losses(sub, target, J, speed, targets)
         self.opt.zero_grad(set_to_none=True)
         total.backward()
-        torch.nn.utils.clip_grad_norm_(self.decoder.parameters(), self.cfg["train"].get("clip", 1.0))
+        torch.nn.utils.clip_grad_norm_(self.trained, self.cfg["train"].get("clip", 1.0))
         self.opt.step()
         terms["psnr"] = psnr(recon.detach(), target)
         if self.code is not None:
@@ -286,7 +317,7 @@ class Trainer:
             if not overfit and self.step in keep:     # learning-curve snapshots
                 self.save(f"ckpt_{self.step:07d}.pt")
         if not overfit:
-            self.save()
+            self.save(final=self.step >= tc["steps"])
         return self.step
 
 

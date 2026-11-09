@@ -1,0 +1,13 @@
+base: base.yaml
+name: J3000_single_4_ft
+code:
+  type: single
+  length: 4
+decoder:
+  type: none
+detector:
+  trainable: true
+loss:
+  recon: 0.0
+sim:
+  J: 3000

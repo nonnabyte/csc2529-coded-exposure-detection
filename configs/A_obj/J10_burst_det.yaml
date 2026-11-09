@@ -1,0 +1,7 @@
+base: base.yaml
+name: J10_burst_det
+code:
+  type: burst
+  n: 8
+sim:
+  J: 10

@@ -43,3 +43,27 @@ class UNet(nn.Module):
             x = F.interpolate(x, size=skip.shape[-2:], mode="bilinear", align_corners=False)
             x = block(torch.cat([x, skip], 1))
         return self.out(x)[..., :H, :W]
+
+
+class ToneMapOnly(nn.Module):
+    """No decoder: the normalized capture is tone-mapped like the target and fed to
+    the detector as is (gate 3, and the fine-tuned-detector baseline). Burst
+    frames (3n channels) are averaged; appended code channels are dropped."""
+
+    def __init__(self, in_ch, n_frames=1):
+        super().__init__()
+        self.n = n_frames
+
+    def forward(self, y):
+        from .capture import tone_map
+        B, _, H, W = y.shape
+        x = y[:, :3 * self.n].reshape(B, self.n, 3, H, W).mean(1)
+        return tone_map(x)
+
+
+def build_decoder(cfg, camera):
+    """cfg: the run config; decoder.type 'unet' (default) or 'none'."""
+    dc = cfg["decoder"]
+    if dc.get("type", "unet") == "none":
+        return ToneMapOnly(camera.in_channels, getattr(camera, "n", 1))
+    return UNet(camera.in_channels, 3, dc["base"], dc["depth"])

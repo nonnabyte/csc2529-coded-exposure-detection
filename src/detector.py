@@ -3,7 +3,9 @@
 torchvision's Faster R-CNN returns its training losses when called in train mode
 with targets. Parameters are frozen, and every normalization layer is kept in
 eval mode so running statistics never change; gradients still flow to the
-input images, which is all the code and decoder need.
+input images, which is all the code and decoder need. `trainable=True` unfreezes
+the weights (normalization statistics stay fixed) for the fine-tuned-detector
+baseline.
 """
 import torch
 from torch import nn
@@ -19,14 +21,16 @@ ARCHS = {
 
 class FrozenDetector(nn.Module):
     def __init__(self, arch="fasterrcnn_resnet50_fpn", pretrained=True,
-                 min_size=512, max_size=1024, classes=None):
+                 min_size=512, max_size=1024, classes=None, trainable=False):
         """classes: COCO ids to keep in predictions (None = all)."""
         super().__init__()
         self.classes = None if classes is None else torch.as_tensor(classes)
         build, weights = ARCHS[arch]
         self.model = build(weights=weights.DEFAULT if pretrained else None,
                            weights_backbone=None, min_size=min_size, max_size=max_size)
-        self.model.requires_grad_(False)
+        self.trainable = trainable
+        if not trainable:
+            self.model.requires_grad_(False)
         self.model.eval()
 
     def train(self, mode=True):

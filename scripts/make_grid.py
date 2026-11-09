@@ -36,6 +36,16 @@ FOLLOW = {
     "m16_flinit_det": {"code": {"type": "temporal", "init": "flutter"}, **M16},
     **{f"m16_single_{k}_det": {"code": {"type": "single", "length": k}, **M16} for k in (2, 3, 4, 6, 8)},
 }
+# option 2: no decoder, the detector itself is fine-tuned on the tone-mapped capture
+FINETUNE = {f"single_{k}_ft": {"code": {"type": "single", "length": k}, "decoder": {"type": "none"},
+                               "detector": {"trainable": True}, "loss": {"recon": 0.0}}
+            for k in (1, 2, 3, 4, 8)}
+# option 1 (configs/A_obj): objects move independently over a slowly panning background
+OBJ_J = [10, 30, 100]
+OBJ = {**DET_SINGLES,
+       "temporal_det": {"code": {"type": "temporal"}},
+       "pixel_det": {"code": {"type": "pixel", "append_code": True}},
+       "burst_det": {"code": {"type": "burst", "n": 8}}}
 
 
 def write(out_dir, name, over):
@@ -51,6 +61,22 @@ def main():
     for J in FOLLOW_J:
         for cap, over in FOLLOW.items():
             write(out, f"J{J}_{cap}", {**over, "sim": {**over.get("sim", {}), "J": J}})
+    for J in LIGHTS:
+        for cap, over in FINETUNE.items():
+            write(out, f"J{J}_{cap}", {**over, "sim": {"J": J}})
+    obj = out.parent / "A_obj"
+    obj.mkdir(exist_ok=True)
+    (obj / "base.yaml").write_text(
+        "# Option 1: independent object motion (data.object_subframes); otherwise Setting A.\n"
+        "base: ../A/base.yaml\n"
+        "sim:\n"
+        "  motion: objects\n"
+        "  speed: [0.0, 20.0]          # per-object speed, px / frame\n"
+        "  bg_speed: [0.0, 4.0]        # slow camera pan\n"
+        "  max_objects: 8              # largest labelled boxes that move\n")
+    for J in OBJ_J:
+        for cap, over in OBJ.items():
+            write(obj, f"J{J}_{cap}", {**over, "sim": {**over.get("sim", {}), "J": J}})
     # learning-curve check (plan decision 3): J=30, long and temporal_det, 40k steps
     lc = {"train": {"steps": 40000, "keep_ckpts": [10000, 20000, 30000, 40000]}, "sim": {"J": 30}}
     write(out, "lc_J30_single_8", {**CAPTURES["single_8"], **lc})

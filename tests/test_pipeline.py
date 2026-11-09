@@ -400,3 +400,52 @@ def test_tendero_static_scene_and_bound():
         for J, v, s in ((3, 5, 2), (30, 10, 0.8), (300, 20, 5)):
             assert gain_over_best_snapshot(c, J, v, s) < 1.3
     assert code_stats([1, 0, 1, 1])["transitions"] == 2
+
+
+# -- follow-ups: independent object motion, no decoder, fine-tuned detector -------
+def test_object_subframes_move_only_the_object():
+    from src.data import object_subframes
+    img = torch.full((1, 3, 64, 96), 0.2)
+    img[:, :, 20:36, 30:46] = 1.0                          # bright object, box below
+    boxes = [torch.tensor([[30.0, 20.0, 46.0, 36.0]])]
+    v = torch.tensor([[16.0]])                             # px / frame along +x
+    zero = torch.zeros(1)
+    sub, tgt = object_subframes(img, boxes, v, torch.zeros(1, 1), zero, zero, M, feather=0.5)
+    assert torch.allclose(tgt[:, :, 22:34, 32:44], img[:, :, 22:34, 32:44], atol=1e-4)
+    xs = torch.arange(96.0) + 0.5
+    for t in (0, M - 1):
+        w = (sub[0, t, 0] - 0.2).clamp_min(0)              # object brightness above background
+        cx = float((w.sum(0) * xs).sum() / w.sum())
+        assert cx == pytest.approx(38.0 + ((t + 0.5) / M - 0.5) * 16.0, abs=0.6)
+    # far from the object the static background is untouched
+    assert torch.allclose(sub[0, :, :, :, :8], torch.full_like(sub[0, :, :, :, :8], 0.2), atol=1e-5)
+
+
+def test_inpaint_fills_hole_from_surroundings():
+    from src.data import inpaint
+    img = torch.full((1, 3, 40, 40), 0.5)
+    hole = torch.zeros(1, 1, 40, 40)
+    hole[..., 10:30, 10:30] = 1
+    out = inpaint(img * (1 - hole) + hole, hole)           # hole held garbage (1.0)
+    assert torch.allclose(out, torch.full_like(out, 0.5), atol=1e-4)
+
+
+def test_no_decoder_tone_maps_the_capture():
+    from src.decoder import build_decoder
+    cfg = {"decoder": {"type": "none"}}
+    cam = build_camera({"type": "burst", "n": M}, M, 0.0)
+    dec = build_decoder(cfg, cam)
+    x = torch.ones(2, M, 3, 8, 8)
+    y = cam(x, torch.tensor([50.0, 50.0]), noise="none")
+    assert torch.allclose(dec(y), tone_map(torch.ones(2, 3, 8, 8)))
+    assert sum(p.numel() for p in dec.parameters()) == 0
+
+
+def test_trainable_detector_has_gradients():
+    from src.detector import FrozenDetector
+    det = FrozenDetector(pretrained=False, min_size=128, max_size=128, trainable=True)
+    imgs = torch.rand(1, 3, 96, 128)
+    tgt = [{"boxes": torch.tensor([[10.0, 10.0, 60.0, 60.0]]), "labels": torch.tensor([3])}]
+    loss, _ = det.loss(imgs, tgt)
+    loss.backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in det.parameters())

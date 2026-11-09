@@ -42,11 +42,13 @@ SINGLES = ["single_1", "single_2", "single_4", "single_8"]
 FIXED = SINGLES + ["burst", "flutter"]
 LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec"]
 SINGLES_DET = [f"single_{k}_det" for k in (1, 2, 3, 4, 8)]   # control: fixed code, detection-trained decoder
-FOLLOW = ["cond_det", "flutter_det", "m16_temporal_det", "m16_flinit_det"] + \
+FOLLOW = ["cond_det", "flutter_det", "m16_temporal_det", "m16_flinit_det", "burst_det"] + \
     [f"m16_single_{k}_det" for k in (2, 3, 4, 6, 8)]                # J in {10, 30, 100} only
-CAPTURES = FIXED + LEARNED + SINGLES_DET + FOLLOW
-POOLS = {"tuned": SINGLES, "oracle": SINGLES, "tuned_det": SINGLES_DET, "oracle_det": SINGLES_DET}
-BASELINES = ["tuned", "oracle", "tuned_det", "oracle_det"]
+SINGLES_FT = [f"single_{k}_ft" for k in (1, 2, 3, 4, 8)]     # no decoder, fine-tuned detector
+CAPTURES = FIXED + LEARNED + SINGLES_DET + FOLLOW + SINGLES_FT
+POOLS = {"tuned": SINGLES, "oracle": SINGLES, "tuned_det": SINGLES_DET, "oracle_det": SINGLES_DET,
+         "tuned_ft": SINGLES_FT, "oracle_ft": SINGLES_FT}
+BASELINES = ["tuned", "oracle", "tuned_det", "oracle_det", "tuned_ft", "oracle_ft"]
 RUN_NAME = re.compile(r"^J(\d+(?:\.\d+)?)_(.+)$")
 METRICS = ("map50", "map50_small", "map50_medium", "map50_large", "psnr", "ssim")
 
@@ -380,7 +382,9 @@ def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus,
         L += ["", f"### {c}: test mAP@50", ""] + md_grid(test[c], Js, speeds)
     titles = {"tuned": "tuned-per-J single", "oracle": "per-cell oracle single (upper bound)",
               "tuned_det": "tuned-per-J single with a detection-trained decoder (main control)",
-              "oracle_det": "per-cell oracle single with a detection-trained decoder"}
+              "oracle_det": "per-cell oracle single with a detection-trained decoder",
+              "tuned_ft": "tuned-per-J single, no decoder, fine-tuned detector",
+              "oracle_ft": "per-cell oracle single, no decoder, fine-tuned detector"}
     for ref, gr in g.items():
         L += ["", f"## Gain over the {titles[ref]}", "",
               "mAP@50 difference [95% paired CI]; * = CI excludes 0.", ""]
@@ -451,7 +455,8 @@ def main():
     boot = Boot(root, args.n_boot)
     g = {}
     for ref in sel:
-        caps = LEARNED + (["burst", "flutter"] + SINGLES_DET if ref in ("tuned", "oracle") else FOLLOW[:4])
+        caps = {"tuned": LEARNED + ["burst", "flutter"] + SINGLES_DET, "oracle": LEARNED + ["burst", "flutter"],
+                "tuned_ft": LEARNED + SINGLES_DET, "oracle_ft": LEARNED + SINGLES_DET}.get(ref, LEARNED + FOLLOW[:5])
         g[ref] = gains(test, boot, Js, speeds, ref, sel, caps)
     best, ties = winners(test, boot, Js, speeds)
     taus = [kendall_tau(np.array([psnr[c][i] for c in CAPTURES if c in psnr]).ravel(),

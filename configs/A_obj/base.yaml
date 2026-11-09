@@ -1,0 +1,7 @@
+# Option 1: independent object motion (data.object_subframes); otherwise Setting A.
+base: ../A/base.yaml
+sim:
+  motion: objects
+  speed: [0.0, 20.0]          # per-object speed, px / frame
+  bg_speed: [0.0, 4.0]        # slow camera pan
+  max_objects: 8              # largest labelled boxes that move

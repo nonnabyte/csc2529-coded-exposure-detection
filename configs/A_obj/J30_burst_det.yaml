@@ -1,0 +1,7 @@
+base: base.yaml
+name: J30_burst_det
+code:
+  type: burst
+  n: 8
+sim:
+  J: 30

@@ -29,6 +29,8 @@ detector:
   max_size: 1280
   score_thr: 0.5              # only for pseudo-labels (Setting B)
   classes: [1, 2, 3, 4, 6, 8] # person, bicycle, car, motorcycle, bus, truck
+  trainable: false            # option 2 fine-tunes it (no decoder)
+  lr: 2.0e-5                  # Adam, only when trainable
 loss:
   det: 1.0
   recon: 1.0                  # lambda; ablation {0.1, 10}

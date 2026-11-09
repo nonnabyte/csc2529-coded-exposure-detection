@@ -3,6 +3,7 @@
     python -m src.evaluate --runs $RUNS/A_s0/J30_long ... --splits val test --out $RUNS/A_s0/eval.csv
     python -m src.evaluate --sharp --cfg configs/A/base.yaml --splits val test --out ...   # reference
     python -m src.evaluate --runs ... --splits night_val --speeds 0 10 --out ...          # Setting C
+    python -m src.evaluate --runs $RUNS/A_s0/J100_single_8 --no_decoder --out ...         # gate 3: raw capture
 
 Every run sees the same images, motion directions and noise draws in a
 (split, speed) cell, so captures are compared paired. Noise is true Poisson.
@@ -20,7 +21,7 @@ from torchmetrics.functional.image import structural_similarity_index_measure as
 
 from .capture import build_camera
 from .data import COCO_CLASSES
-from .decoder import UNet
+from .decoder import ToneMapOnly, build_decoder
 from .metrics import Matches, match_image
 from .train import build_detector, load_config, make_batch, make_dataset, make_loader
 
@@ -32,17 +33,27 @@ def load_run(run_dir, device, ckpt="ckpt_last.pt"):
     cfg = s["cfg"]
     sim = cfg["sim"]
     camera = build_camera(cfg["code"], sim["M"], sim["sigma_read"], sim).to(device)
-    dc = cfg["decoder"]
-    decoder = UNet(camera.in_channels, 3, dc["base"], dc["depth"]).to(device)
+    decoder = build_decoder(cfg, camera).to(device)
     camera.load_state_dict(s["camera"])
     decoder.load_state_dict(s["decoder"])
     return cfg, camera.eval(), decoder.eval(), s["step"]
+
+
+def load_detector(run_dir, cfg, device, ckpt="ckpt_last.pt"):
+    """The run's detector: frozen COCO weights, or its fine-tuned weights."""
+    detector = build_detector(cfg)
+    if cfg["detector"].get("trainable"):
+        s = torch.load(Path(run_dir) / ckpt, map_location="cpu", weights_only=False)
+        detector.load_state_dict(s["detector"])
+    return detector.to(device).eval()
 
 
 def capture_name(cfg):
     oc = cfg["code"]
     kind = oc["type"]
     if kind == "single":
+        if cfg["detector"].get("trainable"):
+            return f"single_{oc['length']}_ft"
         return f"single_{oc['length']}" + ("_det" if cfg["loss"]["det"] > 0 else "")
     if kind in ("temporal", "pixel"):
         return f"{kind}_{'det' if cfg['loss']['det'] > 0 else 'rec'}"
@@ -88,6 +99,8 @@ def main():
     ap.add_argument("--J", type=float, default=None, help="override each run's light level")
     ap.add_argument("--n_images", type=int, default=2000, help="per split (first n of the frozen list)")
     ap.add_argument("--ckpt", default="ckpt_last.pt", help="checkpoint file inside each run dir")
+    ap.add_argument("--no_decoder", action="store_true",
+                    help="feed the tone-mapped capture to the detector (gate 3); rows tagged _raw")
     args = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -103,9 +116,11 @@ def main():
             else:
                 cfg, camera, decoder, step = load_run(run, dev, args.ckpt)
                 tag = "" if args.ckpt == "ckpt_last.pt" else f"_{Path(args.ckpt).stem}"
+                if args.no_decoder:
+                    decoder, tag = ToneMapOnly(camera.in_channels, getattr(camera, "n", 1)), tag + "_raw"
                 name, dump_dir = run.name + tag, run / f"eval{tag}"
             dump_dir.mkdir(parents=True, exist_ok=True)
-            detector = build_detector(cfg).to(dev)
+            detector = build_detector(cfg).to(dev) if run is None else load_detector(run, cfg, dev, args.ckpt)
             for split in args.splits:
                 ds = make_dataset(cfg, split)
                 ds = Subset(ds, range(min(args.n_images, len(ds))))
@@ -115,7 +130,8 @@ def main():
                     seed = 1000 * (["val", "test", "night_val"].index(split) + 1) + j
                     row, dump = eval_cell(cfg, camera, decoder, detector, loader, speed, seed, dev, args.J)
                     J = args.J if args.J is not None else cfg["sim"].get("J")
-                    row = {"run": name, "capture": "sharp" if run is None else capture_name(cfg),
+                    cap = "sharp" if run is None else capture_name(cfg) + ("_raw" if args.no_decoder else "")
+                    row = {"run": name, "capture": cap,
                            "J": J, "sigma_read": cfg["sim"]["sigma_read"], "M": cfg["sim"]["M"],
                            "seed": cfg.get("seed", 0), "step": step, "split": split, "speed": speed, **row}
                     torch.save(dump, dump_dir / f"{split}_v{speed:g}{'' if args.J is None else f'_J{args.J:g}'}.pt")

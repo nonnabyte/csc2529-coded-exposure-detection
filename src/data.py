@@ -223,6 +223,88 @@ def pan_subframes(big, speed, angle, M, size):
     return out[:, :M], out[:, M]
 
 
+def inpaint(img, hole):
+    """Fill `hole` ([B, 1, H, W] in {0, 1}) from its surroundings by coarse-to-fine
+    normalized averaging (good enough for a background behind moving objects)."""
+    keep = 1 - hole
+    out = img * keep
+    filled = keep.clone()
+    for f in (64, 32, 16, 8, 4, 2):
+        num = F.avg_pool2d(img * keep, f, ceil_mode=True)
+        den = F.avg_pool2d(keep, f, ceil_mode=True)
+        est = F.interpolate(num / den.clamp_min(1e-6), size=img.shape[-2:], mode="bilinear", align_corners=False)
+        ok = F.interpolate((den > 0.05).float(), size=img.shape[-2:], mode="nearest")
+        new = (1 - filled) * ok
+        out = out + new * est
+        filled = filled + new
+    return out
+
+
+def _translate(x, dx, dy, padding="zeros"):
+    """x: [N, C, H, W]; shift by (dx, dy) px [N] (content moves by +d)."""
+    N, C, H, W = x.shape
+    theta = torch.zeros(N, 2, 3, device=x.device, dtype=x.dtype)
+    theta[:, 0, 0] = 1
+    theta[:, 1, 1] = 1
+    theta[:, 0, 2] = -2 * dx / W
+    theta[:, 1, 2] = -2 * dy / H
+    grid = F.affine_grid(theta, (N, C, H, W), align_corners=False)
+    return F.grid_sample(x, grid, mode="bilinear", padding_mode=padding, align_corners=False)
+
+
+@torch.no_grad()
+def object_subframes(img, boxes, obj_speed, obj_angle, bg_speed, bg_angle, M, max_objects=8,
+                     min_size=8.0, feather=2.0):
+    """Independent object motion (Setting A, follow-up 1). img: [B, 3, H, W]
+    linear; boxes: list of [N_b, 4] xyxy. The `max_objects` largest boxes of each
+    image (at least `min_size` px on both sides) are cut out as rectangular
+    layers with feathered edges and move with their own speed / angle ([B, K], px
+    per frame); everything else, with the holes inpainted, pans with the
+    background (bg_speed / bg_angle [B]). Layers are composited far to near
+    (by box bottom). Slot t is displaced by ((t + 0.5)/M - 0.5) * velocity, so the
+    target (displacement 0) keeps every box where it is labelled.
+    Returns sub-frames [B, M, 3, H, W] and target [B, 3, H, W]."""
+    B, C, H, W = img.shape
+    K = max_objects
+    dev, dt = img.device, img.dtype
+    ys = torch.arange(H, device=dev, dtype=dt).view(1, H, 1) + 0.5
+    xs = torch.arange(W, device=dev, dtype=dt).view(1, 1, W) + 0.5
+    masks = torch.zeros(B, K, 1, H, W, device=dev, dtype=dt)
+    order = torch.zeros(B, K, device=dev, dtype=dt)
+    for b, bx in enumerate(boxes):
+        bx = bx.to(dev, dt)
+        wh = bx[:, 2:] - bx[:, :2]
+        bx = bx[(wh >= min_size).all(1)]
+        bx = bx[torch.argsort((bx[:, 2] - bx[:, 0]) * (bx[:, 3] - bx[:, 1]), descending=True)][:K]
+        for k, (x1, y1, x2, y2) in enumerate(bx):
+            mx = ((xs - x1) / feather).clamp(0, 1) * ((x2 - xs) / feather).clamp(0, 1)
+            my = ((ys - y1) / feather).clamp(0, 1) * ((y2 - ys) / feather).clamp(0, 1)
+            masks[b, k, 0] = (mx * my)[0]
+            order[b, k] = y2
+    hole = (masks.amax(1) > 0).float()
+    hole = F.max_pool2d(hole, 2 * int(feather) + 1, stride=1, padding=int(feather))
+    bg = inpaint(img, hole)
+    frac = (torch.arange(M + 1, device=dev, dtype=dt) + 0.5) / M - 0.5
+    frac[-1] = 0.0                                             # last entry: target
+    bdx = frac[None] * (bg_speed * torch.cos(bg_angle))[:, None]
+    bdy = frac[None] * (bg_speed * torch.sin(bg_angle))[:, None]
+    out = _translate(bg[:, None].expand(B, M + 1, C, H, W).reshape(-1, C, H, W),
+                     bdx.reshape(-1), bdy.reshape(-1), "border").view(B, M + 1, C, H, W)
+    for k in torch.argsort(order, dim=1).T:                   # far (small y2) to near, per image
+        idx = torch.arange(B, device=dev)
+        m = masks[idx, k]                                      # [B, 1, H, W]
+        if not m.any():
+            continue
+        layer = torch.cat([img * m, m], 1)                     # premultiplied
+        v, a = obj_speed[idx, k], obj_angle[idx, k]
+        dx = frac[None] * (v * torch.cos(a))[:, None]
+        dy = frac[None] * (v * torch.sin(a))[:, None]
+        moved = _translate(layer[:, None].expand(B, M + 1, C + 1, H, W).reshape(-1, C + 1, H, W),
+                           dx.reshape(-1), dy.reshape(-1)).view(B, M + 1, C + 1, H, W)
+        out = out * (1 - moved[:, :, C:]) + moved[:, :, :C]
+    return out[:, :M], out[:, M]
+
+
 def sample_conditions(B, light_range, speed_range, device, generator=None):
     """Light: a fixed value or log-uniform over [lo, hi]; speed: uniform px/frame;
     angle: uniform."""

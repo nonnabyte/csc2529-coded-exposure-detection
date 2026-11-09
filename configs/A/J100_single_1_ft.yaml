@@ -1,0 +1,13 @@
+base: base.yaml
+name: J100_single_1_ft
+code:
+  type: single
+  length: 1
+decoder:
+  type: none
+detector:
+  trainable: true
+loss:
+  recon: 0.0
+sim:
+  J: 100

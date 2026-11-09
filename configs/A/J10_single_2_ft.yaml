@@ -1,0 +1,13 @@
+base: base.yaml
+name: J10_single_2_ft
+code:
+  type: single
+  length: 2
+decoder:
+  type: none
+detector:
+  trainable: true
+loss:
+  recon: 0.0
+sim:
+  J: 10

@@ -1,0 +1,7 @@
+base: base.yaml
+name: J10_single_2_det
+code:
+  type: single
+  length: 2
+sim:
+  J: 10
