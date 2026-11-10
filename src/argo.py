@@ -47,10 +47,12 @@ def box_speeds(frames, i):
 
 
 class ArgoClips(Dataset):
-    def __init__(self, root, split, max_stride=4, every=1, offset=0):
+    def __init__(self, root, split, max_stride=4, every=1, offset=0, flip=False):
         """split: train / val / test / dark. every / offset: use every n-th
-        eligible centre frame (fixed lists for evaluation)."""
+        eligible centre frame (fixed lists for evaluation). flip: random
+        horizontal flip of the clip and its boxes (training augmentation)."""
         self.root = Path(root)
+        self.flip = flip
         meta = json.loads((self.root / "split.json").read_text())
         self.h = math.ceil(max_stride / 2)
         self.videos, self.items = {}, []
@@ -82,4 +84,9 @@ class ArgoClips(Dataset):
         target = {"boxes": torch.tensor([b["box"] for b, _ in keep], dtype=torch.float32).reshape(-1, 4),
                   "labels": torch.tensor([b["label"] for b, _ in keep], dtype=torch.int64),
                   "speed": torch.tensor([s for _, s in keep], dtype=torch.float32)}
+        if self.flip and torch.rand(()) < 0.5:
+            W = clip.shape[-1]
+            clip = clip.flip(-1)
+            b = target["boxes"]
+            target["boxes"] = torch.stack([W - b[:, 2], b[:, 1], W - b[:, 0], b[:, 3]], 1)
         return clip, target

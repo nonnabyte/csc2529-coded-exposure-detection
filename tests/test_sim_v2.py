@@ -194,3 +194,33 @@ def test_real_night_round_trip_returns_the_photo():
     assert y.mean().item() == pytest.approx(1.0, abs=1e-4)
     out = cam.finish(RawToneMap(1)(y))
     assert (out - img).abs().mean().item() < 0.01
+
+
+def test_argo_flip_mirrors_boxes_with_the_image(tmp_path):
+    """A box drawn into the frame must still cover the drawn pixels after the flip."""
+    import json
+    from torchvision.io import write_jpeg
+    from src.argo import ArgoClips
+    H, W = 48, 64
+    box = [10.0, 8.0, 30.0, 20.0]
+    frames = []
+    for fid in range(3):
+        d = tmp_path / "frames" / "train" / "v0"
+        d.mkdir(parents=True, exist_ok=True)
+        img = torch.zeros(3, H, W, dtype=torch.uint8)
+        img[:, 8:20, 10:30] = 255
+        write_jpeg(img, str(d / f"{fid:04d}.jpg"), quality=100)
+        frames.append({"fid": fid, "boxes": [{"box": box, "label": 3, "track": 1, "iscrowd": 0, "ignore": 0}]})
+    (tmp_path / "annotations").mkdir()
+    (tmp_path / "annotations" / "train.json").write_text(json.dumps({"v0": {"frames": frames}}))
+    (tmp_path / "split.json").write_text(json.dumps({"train": ["v0"], "official": {"v0": "train"}}))
+    ds = ArgoClips(tmp_path, "train", max_stride=2, flip=True)
+    seen = set()
+    for seed in range(12):
+        torch.manual_seed(seed)
+        clip, t = ds[0]
+        x1, y1, x2, y2 = t["boxes"][0].round().long().tolist()
+        inside = clip[1, 0, y1:y2, x1:x2]
+        assert inside.mean() > 0.9 and clip[1, 0].sum() / 1.0 == pytest.approx(inside.sum().item(), rel=0.05)
+        seen.add(x1)
+    assert seen == {10, 34}                                   # both orientations occur

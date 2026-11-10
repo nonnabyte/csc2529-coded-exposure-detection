@@ -81,7 +81,8 @@ def make_dataset(cfg, split):
     d, sim = cfg["data"], cfg["sim"]
     if d["setting"] == "argo":
         every = 1 if split == "train" else d.get("eval_every", 6)
-        return ArgoClips(d["root"], split, max_stride=sim["speed"][1], every=every)
+        return ArgoClips(d["root"], split, max_stride=sim["speed"][1], every=every,
+                         flip=split == "train" and d.get("flip", False))
     if d["setting"] == "bdd":
         return BDDFrames(d["root"], split)
     if d["setting"] == "pan":

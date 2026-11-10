@@ -1,0 +1,5 @@
+# Overfitting ablation (scripts/grad_probe.py: detection-trained decoders fit the
+# training videos, train - val mAP up to 0.085; recon-trained ones do not).
+base: ../V2/base.yaml
+train:
+  keep_ckpts: [10000, 20000, 30000]
