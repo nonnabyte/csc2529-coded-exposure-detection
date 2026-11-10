@@ -49,7 +49,7 @@ def test_sensor_auto_iso_and_clipping():
     K = s.gain(torch.tensor([0.5, 1e6]))
     assert K[0] == pytest.approx(s.p["K_max"]) and K[1] == pytest.approx(s.p["K_min"])
     e = torch.full((1, 4, 8, 8), 3 * s.full_well)
-    out = s.capture(e, torch.tensor([s.p["K_min"]]), noise=False)
+    out = s.capture(e, torch.tensor([s.p["K_min"]]), noise="none")
     assert torch.all(out == s.white)
 
 
@@ -59,9 +59,85 @@ def test_sensor_noise_is_unbiased_with_expected_variance():
     K = torch.tensor([1.0])
     e = torch.full((1, 4, 256, 256), 400.0)
     D = s.capture(e, K)
-    assert D.round().equal(D) and D.min() >= 0 and D.max() <= s.white
+    assert D.round().equal(D) and D.min() >= -s.p["black"] and D.max() <= s.white
     assert D.mean().item() == pytest.approx(400.0, rel=0.01)
     read_e = float(s.read_noise_e(K))
     # shot variance (K^2 e = 400) plus read + row noise, whose per-image scale is
     # jittered (ELD's sigma), so allow a wide band around the median
     assert 400.0 < D.var().item() < 400.0 + 4 * read_e ** 2 + 20
+
+
+# -- v2 capture: unit accounting and identity checks -------------------------------
+from src.capture_v2 import CameraV2, to_slots
+from src.decoder import RawToneMap
+from src.isp import process_rgb
+
+M = 8
+
+
+def _smooth_scene(B=2, H=32, W=48):
+    yy, xx = torch.meshgrid(torch.linspace(0, 1, H), torch.linspace(0, 1, W), indexing="ij")
+    img = torch.stack([0.2 + 0.4 * xx, 0.3 + 0.3 * yy, 0.5 - 0.2 * xx])
+    return img[None].expand(B, 3, H, W).contiguous()
+
+
+@pytest.mark.parametrize("cfg,open_slots", [({"type": "single", "length": 8}, 8),
+                                             ({"type": "single", "length": 2}, 2),
+                                             ({"type": "flutter", "flutter_open": 0.5}, 4)])
+def test_v2_electron_accounting(cfg, open_slots):
+    """Static scene: a code with k open slots collects J * k / M electrons on average."""
+    md = random_metadata(2, torch.Generator().manual_seed(1))
+    sub = _smooth_scene()[:, None].expand(2, 2 * M, 3, 32, 48)
+    slots = to_slots(sub, md, M, saturation=False)
+    cam = CameraV2(cfg, M)
+    J = torch.tensor([30.0, 300.0])
+    y = cam({"slots": slots, "md": md}, J, noise="none")
+    assert torch.allclose(cam._ctx["expected"], J * open_slots / M, rtol=1e-4)
+    assert torch.allclose(y.mean(dim=(1, 2, 3)), torch.ones(2), atol=1e-3)     # normalized input
+
+
+def test_v2_noise_free_full_open_recovers_the_target():
+    """No noise, static smooth scene, full-open code, demosaic as decoder:
+    finish() must return process_rgb(unprocess(target)) -- the whole scale chain."""
+    md = random_metadata(2, torch.Generator().manual_seed(2))
+    target = _smooth_scene()
+    sub = target[:, None].expand(2, 2 * M, 3, 32, 48)
+    slots = to_slots(sub, md, M, saturation=False)
+    cam = CameraV2({"type": "single", "length": 8}, M)
+    y = cam({"slots": slots, "md": md}, torch.tensor([1000.0, 1000.0]), noise="none")
+    out = cam.finish(RawToneMap()(y))
+    ref = process_rgb(unprocess(target, md, mosaic_out=False), md)
+    assert torch.allclose(out[..., 2:-2, 2:-2], ref[..., 2:-2, 2:-2], atol=0.02)
+
+
+def test_v2_burst_readouts_and_noise_scale():
+    md = random_metadata(1, torch.Generator().manual_seed(3))
+    sub = _smooth_scene(1)[:, None].expand(1, 2 * M, 3, 32, 48)
+    slots = to_slots(sub, md, M, saturation=False)
+    cam = CameraV2({"type": "burst", "n": M}, M)
+    J = torch.tensor([80.0])
+    y = cam({"slots": slots, "md": md}, J, noise="none")
+    assert y.shape == (1, 4 * M, 16, 24)
+    assert torch.allclose(cam._ctx["expected"], J / M, rtol=1e-4)       # each readout gets 1/M
+
+
+def test_v2_gradient_reaches_learned_code():
+    torch.manual_seed(0)
+    md = random_metadata(2)
+    sub = torch.rand(2, 2 * M, 3, 32, 48)
+    slots = to_slots(sub, md, M, saturation=False)
+    cam = CameraV2({"type": "temporal"}, M)
+    y = cam({"slots": slots, "md": md}, torch.tensor([30.0, 30.0]), noise="gaussian")
+    (y * torch.randn_like(y)).sum().backward()
+    assert cam.code.logits.grad is not None and cam.code.logits.grad.abs().sum() > 0
+
+
+def test_v2_poisson_noise_is_unbiased_in_the_dark():
+    """At J = 3 the raw mean must still match the expected level (no clipping bias)."""
+    torch.manual_seed(0)
+    md = random_metadata(1, torch.Generator().manual_seed(4))
+    sub = _smooth_scene(1, 64, 96)[:, None].expand(1, 2 * M, 3, 64, 96)
+    slots = to_slots(sub, md, M, saturation=False)
+    cam = CameraV2({"type": "single", "length": 1}, M)
+    ys = torch.stack([cam({"slots": slots, "md": md}, torch.tensor([3.0]), noise="poisson") for _ in range(20)])
+    assert ys.mean().item() == pytest.approx(1.0, abs=0.05)

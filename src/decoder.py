@@ -61,9 +61,40 @@ class ToneMapOnly(nn.Module):
         return tone_map(x)
 
 
+class RawUNet(nn.Module):
+    """v2: half-resolution packed raw [B, C, H/2, W/2] -> full-resolution linear
+    camera RGB [B, 3, H, W] (U-Net with 12 output channels + pixel shuffle, so
+    the network also learns the demosaic)."""
+
+    def __init__(self, in_ch, base=32, depth=4):
+        super().__init__()
+        self.net = UNet(in_ch, 12, base, depth)
+
+    def forward(self, y):
+        return F.pixel_shuffle(self.net(y), 2)
+
+
+class RawToneMap(nn.Module):
+    """v2, no decoder: bilinear demosaic of the (first readout of the) raw; the
+    camera's ISP then makes sRGB (camera.finish). Burst readouts are averaged."""
+
+    def __init__(self, n_frames=1):
+        super().__init__()
+        self.n = n_frames
+
+    def forward(self, y):
+        from .isp import demosaic
+        B, _, h, w = y.shape
+        return demosaic(y[:, :4 * self.n].reshape(B, self.n, 4, h, w).mean(1))
+
+
 def build_decoder(cfg, camera):
-    """cfg: the run config; decoder.type 'unet' (default) or 'none'."""
+    """cfg: the run config; decoder.type 'unet' (default) or 'none'. v2 cameras
+    (sim.pipeline: v2) take packed raw and output full-resolution linear RGB."""
     dc = cfg["decoder"]
+    v2 = cfg.get("sim", {}).get("pipeline") == "v2"
     if dc.get("type", "unet") == "none":
-        return ToneMapOnly(camera.in_channels, getattr(camera, "n", 1))
+        return RawToneMap(getattr(camera, "n", 1)) if v2 else ToneMapOnly(camera.in_channels, getattr(camera, "n", 1))
+    if v2:
+        return RawUNet(camera.in_channels, dc["base"], dc["depth"])
     return UNet(camera.in_channels, 3, dc["base"], dc["depth"])

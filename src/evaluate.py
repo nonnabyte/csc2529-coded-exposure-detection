@@ -19,11 +19,10 @@ import torch
 from torch.utils.data import Subset
 from torchmetrics.functional.image import structural_similarity_index_measure as ssim
 
-from .capture import build_camera
 from .data import COCO_CLASSES
 from .decoder import ToneMapOnly, build_decoder
 from .metrics import Matches, match_image
-from .train import build_detector, load_config, make_batch, make_dataset, make_loader
+from .train import build_detector, load_config, make_batch, make_camera, make_dataset, make_loader, render
 
 SPEEDS = [0.0, 2.0, 5.0, 10.0, 20.0]       # px of motion per frame (EXPERIMENT_PLAN, Sec. 4)
 
@@ -32,7 +31,7 @@ def load_run(run_dir, device, ckpt="ckpt_last.pt"):
     s = torch.load(Path(run_dir) / ckpt, map_location=device, weights_only=False)
     cfg = s["cfg"]
     sim = cfg["sim"]
-    camera = build_camera(cfg["code"], sim["M"], sim["sigma_read"], sim).to(device)
+    camera = make_camera(cfg).to(device)
     decoder = build_decoder(cfg, camera).to(device)
     camera.load_state_dict(s["camera"])
     decoder.load_state_dict(s["decoder"])
@@ -73,7 +72,7 @@ def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=Non
         if camera is None:
             recon = target
         else:
-            recon = decoder(camera(sub, Jb, noise="poisson", speed=v)).clamp(0, 1)
+            recon = render(camera, decoder, sub, Jb, "poisson", v).clamp(0, 1)
         preds = detector.predict(recon)
         for p, t in zip(preds, targets):
             per_image.append(match_image({k: x.cpu() for k, x in p.items()},

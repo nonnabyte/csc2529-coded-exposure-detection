@@ -7,7 +7,7 @@ quantization / clipping of Onzon et al. (CVPR 2021, Eqs. 1-3):
     D  = K * e + N_read + N_row          (DN, before quantization)
     N_read ~ Tukey-lambda(lambda; 0, sigma_TL)   long-tailed read noise
     N_row  ~ N(0, sigma_row) per row             banding
-    raw = clip(round(D), 0, white - black)
+    raw = clip(round(D), -black, white - black)   (DN above black level)
 
 K is the overall system gain (DN / e-, set by ISO). sigma_TL and sigma_row depend
 on K through the log-linear joint distributions ELD fits per camera (Fig. 9):
@@ -77,17 +77,32 @@ class Sensor:
             else c["sigma"] * torch.randn_like(K)
         return torch.exp(c["slope"] * K.log() + c["bias"] + jitter) * self.read_scale
 
-    def capture(self, electrons, K, generator=None, noise=True):
+    def capture(self, electrons, K, generator=None, noise="poisson"):
         """electrons: expected e- [B, C, H, W] (C = 4 Bayer planes); K: [B] DN / e-.
-        Returns quantized DN [B, C, H, W] (black level subtracted)."""
-        if not noise:
-            return (electrons.clamp(max=self.full_well) * K.view(-1, 1, 1, 1)).clamp(0, self.white)
-        e = torch.poisson(electrons.clamp_min(0), generator=generator).clamp(max=self.full_well)
-        D = e * K.view(-1, 1, 1, 1)
+        noise: "poisson" (exact, evaluation), "gaussian" (shot noise as
+        e + sqrt(e) * eps so gradients reach the code; rounding passes
+        gradients straight through, clipped pixels pass none), or "none".
+        Returns DN [B, C, H, W] with the black level subtracted, in
+        [-black, white]: like real raw, read noise can go below black and is kept
+        (clipping it at 0 would bias dark images upward)."""
+        Kb = K.view(-1, 1, 1, 1)
+        if noise == "none":
+            return (electrons.clamp(0, self.full_well) * Kb).clamp(max=self.white)
+        if noise == "poisson":
+            e = torch.poisson(electrons.detach().clamp_min(0), generator=generator)
+        elif noise == "gaussian":
+            eps = torch.randn(electrons.shape, generator=generator, device=electrons.device)
+            e = electrons + electrons.clamp_min(1e-8).sqrt() * eps
+        else:
+            raise ValueError(f"unknown noise mode {noise!r}")
+        e = e.clamp(0.0, self.full_well)        # saturated pixels carry no gradient
+        D = e * Kb
         D = D + tukey_lambda(e.shape, self._lambda(K), self._scale(K, "G_scale", generator), generator, e.device)
         row = self._scale(K, "R_scale", generator).view(-1, 1, 1, 1) * \
             torch.randn(e.shape[0], 1, e.shape[2], 1, generator=generator, device=e.device)
-        return torch.round(D + row).clamp(0, self.white)
+        D = D + row
+        D = D + (torch.round(D) - D).detach()                       # quantization (straight-through)
+        return D.clamp(-float(self.p["black"]), float(self.white))   # raw keeps noise below black
 
     def read_noise_e(self, K):
         """Approximate read-noise std in electrons at gain K (Tukey-lambda std via sampling)."""

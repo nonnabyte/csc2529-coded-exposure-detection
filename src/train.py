@@ -30,7 +30,10 @@ import torch.nn.functional as F
 import yaml
 from torch.utils.data import DataLoader, Subset
 
+from .argo import ArgoClips
 from .capture import build_camera, expose, srgb_to_linear
+from .capture_v2 import CameraV2, to_slots
+from .isp import process_rgb, random_metadata, unprocess
 from .codes import open_fraction_penalty
 from .data import (BDDFrames, NFSClips, NFSPanFrames, collate_targets, object_subframes,
                    pan_subframes, sample_conditions)
@@ -76,6 +79,9 @@ def light(sim):
 
 def make_dataset(cfg, split):
     d, sim = cfg["data"], cfg["sim"]
+    if d["setting"] == "argo":
+        every = 1 if split == "train" else d.get("eval_every", 6)
+        return ArgoClips(d["root"], split, max_stride=sim["speed"][1], every=every)
     if d["setting"] == "bdd":
         return BDDFrames(d["root"], split)
     if d["setting"] == "pan":
@@ -92,7 +98,45 @@ def make_loader(cfg, split, shuffle, dataset=None):
     workers = d.get("workers", 4)
     return DataLoader(ds, d["batch_size"], shuffle=shuffle, num_workers=workers,
                       drop_last=shuffle, pin_memory=True, persistent_workers=shuffle and workers > 0,
-                      collate_fn=collate_targets if d["setting"] == "bdd" else None)
+                      collate_fn=collate_targets if d["setting"] in ("bdd", "argo") else None)
+
+
+_INTERP = {}
+
+
+def interpolator(device):
+    """One frozen RIFE per device (src/interp.py), created on first use."""
+    if device not in _INTERP:
+        from .interp import Interpolator
+        _INTERP[device] = Interpolator().to(device)
+    return _INTERP[device]
+
+
+def make_batch_v2(raw, cfg, device, generator=None, speed=None):
+    """v2 (Argoverse): real 30 fps clips -> RIFE sub-frames over an exposure of
+    `stride` frame intervals centred on the labelled frame -> linear camera RGB
+    per slot. `speed` here is the stride (motion multiplier); a float fixes it."""
+    sim = cfg["sim"]
+    clips, targets = raw
+    clips = clips.to(device, non_blocking=True)
+    targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
+    B, Fn = clips.shape[:2]
+    h = Fn // 2
+    J, s, _ = sample_conditions(B, light(sim), sim["speed"], device, generator)
+    if speed is not None:
+        s = torch.full_like(s, float(speed))
+    M, R = sim["M"], sim.get("sub_per_slot", 2)
+    N = M * R
+    k = (torch.arange(N, device=device, dtype=clips.dtype) + 0.5) / N - 0.5
+    times = h + k[None] * s[:, None]                                   # [B, N] frame units
+    assert float(times.min()) >= 0 and float(times.max()) <= Fn - 1, "stride exceeds the clip"
+    sub = interpolator(device)(clips, times)
+    seed = int(torch.randint(2 ** 31 - 1, (1,), generator=generator, device=device)) if generator is not None \
+        else int(torch.randint(2 ** 31 - 1, (1,)))
+    md = random_metadata(B, torch.Generator().manual_seed(seed), device)
+    slots = to_slots(sub, md, M, generator)
+    target = process_rgb(unprocess(clips[:, h], md, mosaic_out=False), md)
+    return {"slots": slots, "md": md}, target, J, s, targets
 
 
 def make_batch(raw, cfg, device, generator=None, speed=None):
@@ -100,6 +144,8 @@ def make_batch(raw, cfg, device, generator=None, speed=None):
     sharp sRGB target, J [B], speed [B] or None, real targets or None).
     `speed` (a float) overrides the sampled speed (fixed-speed evaluation)."""
     sim, setting = cfg["sim"], cfg["data"]["setting"]
+    if setting == "argo":
+        return make_batch_v2(raw, cfg, device, generator, speed)
     targets = None
     if setting == "bdd":
         raw, targets = raw
@@ -130,6 +176,19 @@ def make_batch(raw, cfg, device, generator=None, speed=None):
     return sub, target, J, v, targets
 
 
+def make_camera(cfg):
+    sim = cfg["sim"]
+    if sim.get("pipeline") == "v2":
+        return CameraV2(cfg["code"], sim["M"], sim)
+    return build_camera(cfg["code"], sim["M"], sim["sigma_read"], sim)
+
+
+def render(camera, decoder, sub, J, noise="gaussian", speed=None):
+    """Capture -> decoder -> sRGB (v2 cameras finish with the camera ISP)."""
+    out = decoder(camera(sub, J, noise=noise, speed=speed))
+    return camera.finish(out) if hasattr(camera, "finish") else out
+
+
 def psnr(x, y):
     mse = F.mse_loss(x.clamp(0, 1), y, reduction="none").flatten(1).mean(1)
     return (-10 * torch.log10(mse.clamp_min(1e-10))).mean()
@@ -151,7 +210,7 @@ class Trainer:
         torch.backends.cudnn.allow_tf32 = True
 
         sim, L, oc = cfg["sim"], cfg["loss"], cfg["code"]
-        self.camera = build_camera(oc, sim["M"], sim["sigma_read"], sim).to(self.dev)
+        self.camera = make_camera(cfg).to(self.dev)
         dc = cfg["decoder"]
         self.decoder = build_decoder(cfg, self.camera).to(self.dev)
         self.detector = build_detector(cfg).to(self.dev)
@@ -211,8 +270,7 @@ class Trainer:
 
     # -- one optimisation step ------------------------------------------------
     def losses(self, sub, target, J, speed, targets, noise="gaussian"):
-        y = self.camera(sub, J, noise=noise, speed=speed)
-        recon = self.decoder(y)
+        recon = render(self.camera, self.decoder, sub, J, noise, speed)
         terms = {"recon": F.l1_loss(recon, target)}
         total = self.w_rec * terms["recon"]
         if self.w_det > 0:
@@ -264,7 +322,7 @@ class Trainer:
             psnrs = []
             for raw in loader:
                 sub, target, J, speed, targets = make_batch(raw, self.cfg, self.dev, g, speed=v)
-                recon = self.decoder(self.camera(sub, J, noise="poisson", speed=speed)).clamp(0, 1)
+                recon = render(self.camera, self.decoder, sub, J, "poisson", speed).clamp(0, 1)
                 psnrs.append(float(psnr(recon, target)))
                 metric.update([{k: x.cpu() for k, x in d.items()} for d in self.detector.predict(recon)],
                               [{k: x.cpu() for k, x in d.items()} for d in self.labels(target, targets)])

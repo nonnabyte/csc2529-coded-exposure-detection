@@ -134,3 +134,18 @@ def process(bayer, md, tone=True):
     x = apply_ccm(x, md["cam2rgb"] * md["rgb_gain"].view(-1, 1, 1)).clamp(0, 1)
     x = x.clamp_min(1e-8) ** (1 / 2.2)
     return smoothstep(x) if tone else x
+
+
+def apply_gains_rgb(rgb, md):
+    """White balance on full-resolution camera RGB [B, 3, H, W]."""
+    g = torch.stack([md["red_gain"], torch.ones_like(md["red_gain"]), md["blue_gain"]], -1)
+    return rgb * g.view(-1, 3, 1, 1)
+
+
+def process_rgb(rgb, md, tone=True):
+    """Linear camera RGB [B, 3, H, W] -> sRGB: the same steps as `process`
+    without the demosaic (the decoder outputs full-resolution RGB)."""
+    x = apply_gains_rgb(rgb.clamp_min(0), md).clamp(0, 1)
+    x = apply_ccm(x, md["cam2rgb"] * md["rgb_gain"].view(-1, 1, 1)).clamp(0, 1)
+    x = x.clamp_min(1e-8) ** (1 / 2.2)
+    return smoothstep(x) if tone else x
