@@ -141,3 +141,16 @@ def test_v2_poisson_noise_is_unbiased_in_the_dark():
     cam = CameraV2({"type": "single", "length": 1}, M)
     ys = torch.stack([cam({"slots": slots, "md": md}, torch.tensor([3.0]), noise="poisson") for _ in range(20)])
     assert ys.mean().item() == pytest.approx(1.0, abs=0.05)
+
+
+def test_raw_unet_starts_at_the_demosaicked_capture():
+    from src.decoder import RawUNet
+    from src.isp import demosaic
+    torch.manual_seed(0)
+    for n in (1, M):
+        y = torch.rand(2, 4 * n, 16, 24)
+        net = RawUNet(4 * n, base=8, depth=2, n_frames=n)
+        base = demosaic(y.view(2, n, 4, 16, 24).mean(1))
+        assert torch.allclose(net(y), base, atol=1e-6)
+        net(y).sum().backward()
+        assert net.net.out.weight.grad.abs().sum() > 0          # the correction still learns

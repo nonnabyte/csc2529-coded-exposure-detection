@@ -63,15 +63,24 @@ class ToneMapOnly(nn.Module):
 
 class RawUNet(nn.Module):
     """v2: half-resolution packed raw [B, C, H/2, W/2] -> full-resolution linear
-    camera RGB [B, 3, H, W] (U-Net with 12 output channels + pixel shuffle, so
-    the network also learns the demosaic)."""
+    camera RGB [B, 3, H, W]. Residual: a bilinear demosaic of the capture (burst
+    readouts averaged) plus a U-Net correction (12 channels + pixel shuffle) whose
+    last layer starts at zero, so training starts from the plain capture rather
+    than from a black image (whose clamped, gamma-encoded output gives vanishing
+    or exploding gradients)."""
 
-    def __init__(self, in_ch, base=32, depth=4):
+    def __init__(self, in_ch, base=32, depth=4, n_frames=1):
         super().__init__()
+        self.n = n_frames
         self.net = UNet(in_ch, 12, base, depth)
+        nn.init.zeros_(self.net.out.weight)
+        nn.init.zeros_(self.net.out.bias)
 
     def forward(self, y):
-        return F.pixel_shuffle(self.net(y), 2)
+        from .isp import demosaic
+        B, _, h, w = y.shape
+        base = demosaic(y[:, :4 * self.n].reshape(B, self.n, 4, h, w).mean(1))
+        return base + F.pixel_shuffle(self.net(y), 2)
 
 
 class RawToneMap(nn.Module):
@@ -96,5 +105,5 @@ def build_decoder(cfg, camera):
     if dc.get("type", "unet") == "none":
         return RawToneMap(getattr(camera, "n", 1)) if v2 else ToneMapOnly(camera.in_channels, getattr(camera, "n", 1))
     if v2:
-        return RawUNet(camera.in_channels, dc["base"], dc["depth"])
+        return RawUNet(camera.in_channels, dc["base"], dc["depth"], getattr(camera, "n", 1))
     return UNet(camera.in_channels, 3, dc["base"], dc["depth"])
