@@ -4,7 +4,7 @@
 #SBATCH -J csc2529-train
 #SBATCH -p gpunodes
 #SBATCH --gres=gpu:1
-#SBATCH --exclude=gpunode16      # its A4500 crashes on plain 7x7 convs (illegal memory access)
+#SBATCH --exclude=gpunode16,gpunode1,gpunode28   # 16: A4500 crashes on 7x7 convs; 1, 28: 12 GB A2000s (v2 OOM)
 # Any GPU: the 4-CPU / 29 GB A4000-A4500 nodes are often the only free ones.
 #SBATCH -c 4
 #SBATCH --mem=24G

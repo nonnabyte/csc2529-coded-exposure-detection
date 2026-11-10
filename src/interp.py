@@ -20,7 +20,7 @@ class Interpolator(torch.nn.Module):
     """frames [B, F, 3, H, W] (sRGB, real frames at integer times 0..F-1),
     times [B, T] (in frame units) -> [B, T, 3, H, W]. Frozen; no gradients."""
 
-    def __init__(self, rife_dir=RIFE_DIR, scale=1.0, chunk=16):
+    def __init__(self, rife_dir=RIFE_DIR, scale=1.0, chunk=8, half=False):
         super().__init__()
         sys.path.insert(0, str(rife_dir))
         from train_log.IFNet_HDv3 import IFNet          # noqa: E402  (official code)
@@ -34,7 +34,7 @@ class Interpolator(torch.nn.Module):
         if res.missing_keys or extra:
             raise RuntimeError(f"RIFE weights do not match: missing {res.missing_keys[:5]}, unexpected {extra[:5]}")
         self.flownet.eval().requires_grad_(False)
-        self.scale, self.chunk = scale, chunk
+        self.scale, self.chunk, self.half = scale, chunk, half
 
     @torch.no_grad()
     def forward(self, frames, times):
@@ -63,6 +63,7 @@ class Interpolator(torch.nn.Module):
         for s in range(0, len(t), self.chunk):
             sl = slice(s, s + self.chunk)
             ts = t[sl].view(-1, 1, 1, 1)
-            _, _, merged = self.flownet(torch.cat([a[sl], b[sl]], 1), ts, scale_list)
-            outs.append(merged[-1])
+            with torch.autocast("cuda", dtype=torch.float16, enabled=self.half and a.is_cuda):
+                _, _, merged = self.flownet(torch.cat([a[sl], b[sl]], 1), ts, scale_list)
+            outs.append(merged[-1].float())
         return torch.cat(outs)[..., :H, :W].clamp(0, 1)
