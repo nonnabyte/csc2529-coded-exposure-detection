@@ -4,7 +4,7 @@
 #SBATCH -J csc2529-test
 #SBATCH -p gpunodes
 #SBATCH --gres=gpu:1
-#SBATCH --exclude=gpunode16,gpunode1,gpunode28,gpunode7   # 16: A4500 crashes on 7x7 convs; 1, 28: 12 GB A2000s (v2 OOM); 7: GPU fault
+#SBATCH --exclude=gpunode16,gpunode1,gpunode28   # 16: A4500 crashes on 7x7 convs; 1, 28: 12 GB A2000s (v2 OOM)
 #SBATCH -c 8
 #SBATCH --mem=32G
 #SBATCH -t 01:00:00
