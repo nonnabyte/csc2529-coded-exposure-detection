@@ -1,0 +1,50 @@
+# v2 (PLAN_V2): Argoverse-HD 30 fps clips -> RIFE sub-frames -> unprocessed raw
+# -> coded capture -> ELD sensor (src/capture_v2.py). Run configs set sim.J and the capture.
+seed: 0
+data:
+  root: $DATA/argoverse_hd_960   # scripts/argo_prepare.py output
+  setting: argo
+  batch_size: 4
+  workers: 6
+  eval_every: 6                  # every 6th centre frame of val / test videos
+sim:
+  pipeline: v2
+  M: 8                           # code slots per 1/30 s frame
+  sub_per_slot: 2                # RIFE sub-frames per slot (RSBlur: fill the gaps)
+  J: 30                          # mean e- per photosite, full-open frame (set per run)
+  speed: [0.0, 4.0]              # stride: real frame intervals per exposure (0 = static scene)
+  sigma_read: 2.0                # v1 key, unused by v2
+  read_scale: 1.0                # x ELD read + row noise (sensor ablation)
+  iso_target: 0.18               # auto-ISO: mean exposure as a fraction of white
+code:
+  type: temporal
+  init: random
+  init_open: 0.5
+  tile: 4
+  open_frac: [0.1, 1.0]
+  reg_weight: 1.0
+  lr: 1.0e-2
+decoder:
+  base: 32
+  depth: 4
+  lr: 2.0e-4
+detector:
+  arch: fasterrcnn_resnet50_fpn_v2
+  min_size: 600                  # native 960x600; Stage 1 gate compares 720
+  max_size: 960
+  score_thr: 0.5
+  classes: [1, 2, 3, 4, 6, 8, 10, 13]   # Argoverse-HD's 8 COCO classes
+  trainable: false
+  lr: 2.0e-5
+loss:
+  det: 1.0
+  recon: 1.0
+train:
+  steps: 20000                   # fixed after the v2 learning-curve check
+  code_warmup: 2000
+  log_every: 50
+  val_every: 2000
+  val_images: 100
+  val_speeds: [1.0, 4.0]
+  ckpt_every: 1000
+  clip: 1.0

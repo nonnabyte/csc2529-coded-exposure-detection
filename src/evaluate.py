@@ -21,7 +21,7 @@ from torchmetrics.functional.image import structural_similarity_index_measure as
 
 from .data import COCO_CLASSES
 from .decoder import ToneMapOnly, build_decoder
-from .metrics import Matches, match_image
+from .metrics import BLUR_BINS, Matches, match_image
 from .train import build_detector, load_config, make_batch, make_camera, make_dataset, make_loader, render
 
 SPEEDS = [0.0, 2.0, 5.0, 10.0, 20.0]       # px of motion per frame (EXPERIMENT_PLAN, Sec. 4)
@@ -62,6 +62,7 @@ def capture_name(cfg):
 @torch.no_grad()
 def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=None):
     """camera=None evaluates the sharp target itself (reference upper bound)."""
+    classes = cfg["detector"].get("classes") or COCO_CLASSES
     g = torch.Generator(device=device).manual_seed(seed)            # directions
     torch.manual_seed(seed)                                         # noise
     per_image, psnrs, ssims = [], [], []
@@ -76,13 +77,14 @@ def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=Non
         preds = detector.predict(recon)
         for p, t in zip(preds, targets):
             per_image.append(match_image({k: x.cpu() for k, x in p.items()},
-                                         {k: x.cpu() for k, x in t.items()}, COCO_CLASSES))
+                                         {k: x.cpu() for k, x in t.items()}, classes,
+                                         blur_scale=None if camera is None else float(speed)))
         mse = (recon - target).pow(2).flatten(1).mean(1)
         psnrs += (-10 * torch.log10(mse.clamp_min(1e-10))).tolist()
         ssims += [float(ssim(r[None], t[None], data_range=1.0)) for r, t in zip(recon, target)]
     m = Matches(per_image)
     row = {f"map50{'' if a == 'all' else '_' + a}": m.map50(area=a)
-           for a in ("all", "small", "medium", "large")}
+           for a in ("all", "small", "medium", "large", *BLUR_BINS) if a in m.ranges}
     row.update(psnr=sum(psnrs) / len(psnrs), ssim=sum(ssims) / len(ssims), n_images=len(psnrs))
     return row, {"matches": per_image, "psnr": psnrs, "ssim": ssims}
 
@@ -126,7 +128,7 @@ def main():
                 loader = make_loader(cfg, split, shuffle=False, dataset=ds)
                 speeds = [0.0] if run is None else args.speeds
                 for j, speed in enumerate(speeds):
-                    seed = 1000 * (["val", "test", "night_val"].index(split) + 1) + j
+                    seed = 1000 * (["val", "test", "night_val", "dark"].index(split) + 1) + j
                     row, dump = eval_cell(cfg, camera, decoder, detector, loader, speed, seed, dev, args.J)
                     J = args.J if args.J is not None else cfg["sim"].get("J")
                     cap = "sharp" if run is None else capture_name(cfg) + ("_raw" if args.no_decoder else "")

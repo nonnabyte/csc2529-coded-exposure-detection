@@ -449,3 +449,20 @@ def test_trainable_detector_has_gradients():
     loss, _ = det.loss(imgs, tgt)
     loss.backward()
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in det.parameters())
+
+
+def test_blur_bins_split_ground_truth_by_blur_length():
+    from src.metrics import BLUR_BINS, Matches, match_image
+    gt = {"boxes": torch.tensor([[0., 0, 20, 20], [40, 40, 60, 60], [80, 80, 100, 100]]),
+          "labels": torch.tensor([3, 3, 3]), "speed": torch.tensor([0.2, 2.0, 10.0])}
+    pred = {"boxes": gt["boxes"].clone(), "scores": torch.tensor([0.9, 0.8, 0.7]), "labels": gt["labels"].clone()}
+    m = match_image(pred, gt, [3], blur_scale=2.0)                 # blur = 0.4, 4, 20 px
+    n = {k: m[3]["n_gt"][k] for k in BLUR_BINS}
+    assert n == {"blur_static": 1, "blur_slow": 1, "blur_medium": 0, "blur_fast": 1}
+    # detections matched to ground truth outside a bin are ignored there (as COCO does for area)
+    assert Matches([m]).map50(area="blur_fast") == pytest.approx(1.0)
+    # an unmatched, higher-scoring detection counts as a false positive in every bin
+    pred2 = {"boxes": torch.cat([torch.tensor([[200., 200, 220, 220]]), pred["boxes"]]),
+             "scores": torch.tensor([0.95, 0.9, 0.8, 0.7]), "labels": torch.tensor([3, 3, 3, 3])}
+    m2 = Matches([match_image(pred2, gt, [3], blur_scale=2.0)])
+    assert m2.map50(area="blur_fast") < 0.6 and m2.map50(area="blur_static") < 0.6

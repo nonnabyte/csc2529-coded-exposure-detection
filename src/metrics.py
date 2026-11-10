@@ -19,6 +19,12 @@ from torchvision.ops import box_area, box_iou
 
 AREAS = {"all": (0.0, 1e10), "small": (0.0, 32.0 ** 2), "medium": (32.0 ** 2, 96.0 ** 2),
          "large": (96.0 ** 2, 1e10)}
+# v2: ground truth binned by its blur length during the exposure (px) = image speed
+# (px / frame, from the tracks) x stride. Unlike area, a detection has no speed, so
+# unmatched detections are never ignored: each bin's AP counts every false positive
+# (a conservative, capture-independent choice).
+BLUR_BINS = {"blur_static": (0.0, 1.0), "blur_slow": (1.0, 5.0), "blur_medium": (5.0, 15.0),
+             "blur_fast": (15.0, 1e10)}
 RECALLS = np.linspace(0, 1, 101)
 
 
@@ -51,8 +57,9 @@ def _match_one(d_boxes, d_scores, g_boxes, g_ignore, iou_thr):
     return tp, ig
 
 
-def match_image(pred, gt, classes, iou_thr=0.5, max_dets=100):
-    """pred: {boxes, scores, labels}; gt: {boxes, labels} (CPU tensors).
+def match_image(pred, gt, classes, iou_thr=0.5, max_dets=100, blur_scale=None):
+    """pred: {boxes, scores, labels}; gt: {boxes, labels[, speed]} (CPU tensors).
+    blur_scale: stride of the exposure; with gt["speed"] it adds BLUR_BINS ranges.
     Returns {class: {"scores": [n], "tp": {area: [n]}, "ig": {area: [n]},
     "n_gt": {area: int}}} with detections sorted by descending score."""
     out = {}
@@ -62,6 +69,8 @@ def match_image(pred, gt, classes, iou_thr=0.5, max_dets=100):
         order = torch.argsort(d_scores, descending=True, stable=True)[:max_dets]
         d_boxes, d_scores = pred["boxes"][dm][order].float(), d_scores[order].float()
         g_boxes = gt["boxes"][gt["labels"] == c].float()
+        g_blur = gt["speed"][gt["labels"] == c].numpy() * blur_scale \
+            if blur_scale is not None and "speed" in gt else None
         g_area = box_area(g_boxes).numpy() if len(g_boxes) else np.zeros(0)
         d_area = box_area(d_boxes).numpy() if len(d_boxes) else np.zeros(0)
         rec = {"scores": d_scores.numpy(), "tp": {}, "ig": {}, "n_gt": {}}
@@ -70,6 +79,11 @@ def match_image(pred, gt, classes, iou_thr=0.5, max_dets=100):
             tp, ig = _match_one(d_boxes, d_scores, g_boxes, g_ig, iou_thr)
             ig |= ~tp & ((d_area < lo) | (d_area > hi))      # unmatched, outside the range
             rec["tp"][name], rec["ig"][name], rec["n_gt"][name] = tp, ig, int((~g_ig).sum())
+        if g_blur is not None:
+            for name, (lo, hi) in BLUR_BINS.items():
+                g_ig = (g_blur < lo) | (g_blur >= hi)
+                tp, ig = _match_one(d_boxes, d_scores, g_boxes, g_ig, iou_thr)
+                rec["tp"][name], rec["ig"][name], rec["n_gt"][name] = tp, ig, int((~g_ig).sum())
         out[c] = rec
     return out
 
@@ -96,13 +110,14 @@ class Matches:
         self.n = len(per_image)
         self.classes = sorted({c for m in per_image for c in m})
         self.data = {}
+        self.ranges = sorted({a for m in per_image for r in m.values() for a in r["tp"]})
         for c in self.classes:
-            for area in AREAS:
+            for area in self.ranges:
                 scores, tp, img = [], [], []
                 n_gt = np.zeros(self.n)
                 for i, m in enumerate(per_image):
                     r = m.get(c)
-                    if r is None:
+                    if r is None or area not in r["tp"]:
                         continue
                     keep = ~r["ig"][area]
                     scores.append(r["scores"][keep])

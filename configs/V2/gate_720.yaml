@@ -1,0 +1,6 @@
+# Stage 1 gate: detector at min_size 720 on sharp test frames (compare base.yaml at 600).
+base: base.yaml
+name: gate_720
+detector:
+  min_size: 720
+  max_size: 1152
