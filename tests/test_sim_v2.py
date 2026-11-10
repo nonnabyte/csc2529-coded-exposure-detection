@@ -175,3 +175,22 @@ def test_nfs_real_slots_match_the_training_sub_frame_times(monkeypatch):
         slots = mod.real_slots(frames, None, None, M, s)[0, :, 0, 0, 0]
         times = (k * s * 8 + 4 * s).view(M, R).mean(1)            # 240 fps units from the window start
         assert torch.allclose(slots, times)
+
+
+def test_real_night_round_trip_returns_the_photo():
+    """scripts/real_night_eval: photo -> raw readout (mean 1) -> demosaic -> camera ISP
+    gives the photo back (the isp_only capture is a fair stand-in for the jpeg)."""
+    import importlib.util
+    from pathlib import Path
+    from src.decoder import RawToneMap
+    spec = importlib.util.spec_from_file_location(
+        "real_night_eval", Path(__file__).resolve().parents[1] / "scripts" / "real_night_eval.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    md = random_metadata(2, torch.Generator().manual_seed(3))
+    img = _smooth_scene(2, 64, 96) * 0.8 + 0.1
+    cam = CameraV2({"type": "single", "length": 8}, M)
+    y = mod.as_capture(cam, img, md)
+    assert y.mean().item() == pytest.approx(1.0, abs=1e-4)
+    out = cam.finish(RawToneMap(1)(y))
+    assert (out - img).abs().mean().item() < 0.01
