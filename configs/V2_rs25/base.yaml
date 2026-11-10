@@ -1,0 +1,4 @@
+# read-noise sweep: ELD read + row noise x 2.5
+base: ../V2/base.yaml
+sim:
+  read_scale: 2.5

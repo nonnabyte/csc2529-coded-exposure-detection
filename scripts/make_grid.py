@@ -82,6 +82,17 @@ def main():
     for J in LIGHTS:
         for cap, over in {**CAPTURES, **DET_SINGLES}.items():
             write(v2, f"J{J}_{cap}", {**over, "sim": {"J": J}})
+    # read-noise sweep (Cossairt: coding can only win when read noise dominates)
+    sweep = {**DET_SINGLES, "temporal_det": CAPTURES["temporal_det"], "pixel_det": CAPTURES["pixel_det"],
+             "burst": CAPTURES["burst"]}
+    for tag, scale in (("rs04", 0.4), ("rs25", 2.5)):
+        d = out.parent / f"V2_{tag}"
+        d.mkdir(exist_ok=True)
+        (d / "base.yaml").write_text(f"# read-noise sweep: ELD read + row noise x {scale}\n"
+                                     f"base: ../V2/base.yaml\nsim:\n  read_scale: {scale}\n")
+        for J in (10, 100):
+            for cap, over in sweep.items():
+                write(d, f"J{J}_{cap}", {**over, "sim": {"J": J}})
     lc2 = {"train": {"steps": 40000, "keep_ckpts": [10000, 20000, 30000, 40000]}, "sim": {"J": 30}}
     write(v2, "lc_J30_single_8", {**CAPTURES["single_8"], **lc2})
     write(v2, "lc_J30_temporal_det", {**CAPTURES["temporal_det"], **lc2})
