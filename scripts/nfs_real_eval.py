@@ -87,6 +87,7 @@ def main():
     ap.add_argument("--strides", nargs="+", type=int, default=[1, 2, 4])
     ap.add_argument("--per_seq", type=int, default=5)
     ap.add_argument("--n_boot", type=int, default=1000)
+    ap.add_argument("--ckpt", default="ckpt_last.pt", help="checkpoint file inside each run dir")
     args = ap.parse_args()
     dev = torch.device("cuda")
     out = Path(args.out)
@@ -94,7 +95,7 @@ def main():
 
     runs = []
     for r in args.runs:
-        cfg, camera, decoder, step = load_run(r, dev)
+        cfg, camera, decoder, step = load_run(r, dev, args.ckpt)
         assert not cfg["detector"].get("trainable"), "fine-tuned detectors need their own weights"
         assert cfg["sim"].get("pipeline") == "v2"
         runs.append((Path(r).name, capture_name(cfg), cfg, camera, decoder))

@@ -110,12 +110,13 @@ def main():
     ap.add_argument("--n_batches", type=int, default=25)
     ap.add_argument("--n_images", type=int, default=200)
     ap.add_argument("--strides", nargs="+", type=float, default=[1.0, 4.0])
+    ap.add_argument("--ckpt", default="ckpt_last.pt", help="checkpoint file inside each run dir")
     args = ap.parse_args()
     dev = torch.device("cuda")
     out = {}
     for run in args.runs:
-        cfg, camera, decoder, step = load_run(run, dev)
-        detector = load_detector(run, cfg, dev)
+        cfg, camera, decoder, step = load_run(run, dev, args.ckpt)
+        detector = load_detector(run, cfg, dev, args.ckpt)
         row = {"step": step}
         row.update(grad_part(cfg, camera, decoder, detector, args.n_batches, dev))
         for split in ("train", "val"):

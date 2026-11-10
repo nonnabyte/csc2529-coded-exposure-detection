@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--n_day", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=4)
     ap.add_argument("--n_boot", type=int, default=1000)
+    ap.add_argument("--ckpt", default="ckpt_last.pt", help="checkpoint file inside each run dir")
     args = ap.parse_args()
     dev = torch.device("cuda")
     out = Path(args.out)
@@ -86,7 +87,7 @@ def main():
 
     runs, cfg0 = [], None
     for r in args.runs:
-        cfg, camera, decoder, step = load_run(r, dev)
+        cfg, camera, decoder, step = load_run(r, dev, args.ckpt)
         assert cfg["sim"].get("pipeline") == "v2" and not cfg["detector"].get("trainable")
         assert getattr(camera, "n", 1) == 1 and not camera.append_code, f"{r}: not a single-readout capture"
         assert cfg["code"]["type"] == "single", f"{r}: a real photo has no code; single exposures only"
