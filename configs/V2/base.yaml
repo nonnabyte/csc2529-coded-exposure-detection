@@ -40,7 +40,8 @@ loss:
   det: 1.0
   recon: 1.0
 train:
-  steps: 20000                   # fixed after the v2 learning-curve check
+  steps: 40000                   # v2 learning curve (results/v2_lc): temporal_det still gains 20k -> 30k
+  keep_ckpts: [20000, 30000]     # shorter budgets, for the steps-sensitivity check (optimizer stripped)
   code_warmup: 2000
   log_every: 50
   val_every: 2000
