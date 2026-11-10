@@ -1,0 +1,13 @@
+base: base.yaml
+name: lc_J30_temporal_det
+code:
+  type: temporal
+train:
+  steps: 40000
+  keep_ckpts:
+  - 10000
+  - 20000
+  - 30000
+  - 40000
+sim:
+  J: 30

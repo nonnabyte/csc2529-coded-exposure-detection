@@ -77,6 +77,14 @@ def main():
     for J in OBJ_J:
         for cap, over in OBJ.items():
             write(obj, f"J{J}_{cap}", {**over, "sim": {**over.get("sim", {}), "J": J}})
+    # v2 (PLAN_V2, Stage 4): Argoverse-HD + realistic simulator; same captures + controls
+    v2 = out.parent / "V2"
+    for J in LIGHTS:
+        for cap, over in {**CAPTURES, **DET_SINGLES}.items():
+            write(v2, f"J{J}_{cap}", {**over, "sim": {"J": J}})
+    lc2 = {"train": {"steps": 40000, "keep_ckpts": [10000, 20000, 30000, 40000]}, "sim": {"J": 30}}
+    write(v2, "lc_J30_single_8", {**CAPTURES["single_8"], **lc2})
+    write(v2, "lc_J30_temporal_det", {**CAPTURES["temporal_det"], **lc2})
     # learning-curve check (plan decision 3): J=30, long and temporal_det, 40k steps
     lc = {"train": {"steps": 40000, "keep_ckpts": [10000, 20000, 30000, 40000]}, "sim": {"J": 30}}
     write(out, "lc_J30_single_8", {**CAPTURES["single_8"], **lc})

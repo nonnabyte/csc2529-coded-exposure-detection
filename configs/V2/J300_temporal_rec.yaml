@@ -1,0 +1,8 @@
+base: base.yaml
+name: J300_temporal_rec
+code:
+  type: temporal
+loss:
+  det: 0.0
+sim:
+  J: 300

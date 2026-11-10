@@ -1,0 +1,6 @@
+base: base.yaml
+name: J300_temporal_det
+code:
+  type: temporal
+sim:
+  J: 300

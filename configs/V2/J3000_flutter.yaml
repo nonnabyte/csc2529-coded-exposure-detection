@@ -1,0 +1,9 @@
+base: base.yaml
+name: J3000_flutter
+code:
+  type: flutter
+  flutter_open: 0.5
+loss:
+  det: 0.0
+sim:
+  J: 3000
