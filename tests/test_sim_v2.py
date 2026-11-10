@@ -154,3 +154,24 @@ def test_raw_unet_starts_at_the_demosaicked_capture():
         assert torch.allclose(net(y), base, atol=1e-6)
         net(y).sum().backward()
         assert net.net.out.weight.grad.abs().sum() > 0          # the correction still learns
+
+
+def test_nfs_real_slots_match_the_training_sub_frame_times(monkeypatch):
+    """scripts/nfs_real_eval: with frames whose value is their 240 fps index, each
+    real slot (trapezoid) must equal the mean time of that slot's training sub-frames."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "nfs_real_eval", Path(__file__).resolve().parents[1] / "scripts" / "nfs_real_eval.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "to_linear", lambda frames, md, alpha: frames)
+    R = 2
+    N = M * R
+    k = (torch.arange(N, dtype=torch.float64) + 0.5) / N - 0.5
+    for s in (1, 2, 4):
+        n = 8 * s + 1
+        frames = torch.arange(n, dtype=torch.float64).view(1, n, 1, 1, 1).expand(1, n, 3, 2, 2)
+        slots = mod.real_slots(frames, None, None, M, s)[0, :, 0, 0, 0]
+        times = (k * s * 8 + 4 * s).view(M, R).mean(1)            # 240 fps units from the window start
+        assert torch.allclose(slots, times)
