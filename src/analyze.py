@@ -51,6 +51,12 @@ POOLS = {"tuned": SINGLES, "oracle": SINGLES, "tuned_det": SINGLES_DET, "oracle_
 BASELINES = ["tuned", "oracle", "tuned_det", "oracle_det", "tuned_ft", "oracle_ft"]
 RUN_NAME = re.compile(r"^J(\d+(?:\.\d+)?)_(.+)$")
 METRICS = ("map50", "map50_small", "map50_medium", "map50_large", "psnr", "ssim")
+BLUR = ("map50_blur_static", "map50_blur_slow", "map50_blur_medium", "map50_blur_fast")
+# set by --v2: Argoverse-HD, motion axis = stride (real frame intervals per exposure)
+AXIS = {"label": "speed (px / frame)", "short": "v",
+        "title": "Setting A: BDD100K daytime + synthetic uniform motion",
+        "units": "Test split, Poisson noise, sigma_r = 2, M = 8. J = mean e- per pixel per full-open frame; "
+                 "v = px of motion per frame."}
 
 
 # -- loading ------------------------------------------------------------------
@@ -249,7 +255,7 @@ def fig_map_vs_J(test, boot, Js, speeds, sharp, path):
         if sharp is not None:
             ax.axhline(sharp, color="grey", lw=0.8, ls="-", label="sharp target")
         ax.set_xscale("log")
-        ax.set_title(f"v = {v:g} px/frame", fontsize=9)
+        ax.set_title(f"{AXIS['short']} = {v:g}", fontsize=9)
         ax.set_xlabel("J (e- / pixel / frame)")
         ax.grid(alpha=0.3)
     np.atleast_1d(axes)[0].set_ylabel("test mAP@50")
@@ -271,7 +277,7 @@ def fig_winner(test, best, ties, Js, speeds, path):
               origin="lower", alpha=0.6)
     ax.set_xticks(range(len(speeds)), [f"{v:g}" for v in speeds])
     ax.set_yticks(range(len(Js)), [f"{J:g}" for J in Js])
-    ax.set_xlabel("speed (px / frame)")
+    ax.set_xlabel(AXIS["label"])
     ax.set_ylabel("J")
     ax.set_title("best capture per cell (test mAP@50)", fontsize=9)
     fig.tight_layout()
@@ -298,7 +304,7 @@ def fig_gain(g, Js, speeds, title, path):
         ax.set_yticks(range(len(Js)), [f"{J:g}" for J in Js])
         ax.set_title(c, fontsize=9)
     for ax in axes[-1]:
-        ax.set_xlabel("speed (px / frame)")
+        ax.set_xlabel(AXIS["label"])
     for ax in axes[:, 0]:
         ax.set_ylabel("J")
     fig.colorbar(im, ax=axes.ravel().tolist(), shrink=0.8, label=title)
@@ -353,17 +359,36 @@ def fig_codes(codes, Js, path):
 
 # -- summary ----------------------------------------------------------------------
 def md_grid(a, Js, speeds, fmt="{:.3f}"):
-    lines = ["| J | " + " | ".join(f"v={v:g}" for v in speeds) + " |", "|---" * (len(speeds) + 1) + "|"]
+    lines = ["| J | " + " | ".join(f"{AXIS['short']}={v:g}" for v in speeds) + " |", "|---" * (len(speeds) + 1) + "|"]
     for i, J in enumerate(Js):
         lines.append(f"| {J:g} | " + " | ".join(fmt.format(x) if not isinstance(x, float) or not np.isnan(x)
                                                else "-" for x in a[i]) + " |")
     return lines
 
 
-def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus, theory_rows, path):
-    L = ["# Setting A: BDD100K daytime + synthetic uniform motion", "",
-         f"Test split, Poisson noise, sigma_r = 2, M = 8. J = mean e- per pixel per full-open frame; "
-         f"v = px of motion per frame. 95% CIs: image-level bootstrap, paired across captures.", ""]
+def blur_table(rows, Js, captures, strides=(1.0, 4.0)):
+    """Test mAP@50 by ground-truth blur length (track speed x stride) -> markdown."""
+    have = [r for r in rows if r["split"] == "test" and all(r.get(b) not in (None, "") for b in BLUR)]
+    if not have:
+        return []
+    L = ["", "## Test mAP@50 by object blur length (px during the exposure)", "",
+         "Bins: static < 1, slow 1-5, medium 5-15, fast >= 15 px; unmatched detections count as "
+         "false positives in every bin.", "",
+         "| capture | J | stride | " + " | ".join(b.split("_")[-1] for b in BLUR) + " |",
+         "|---|---|---|" + "---|" * len(BLUR)]
+    for c in captures:
+        for J in Js:
+            for st in strides:
+                r = next((r for r in have if r["capture"] == c and r["J"] == J and r["speed"] == st), None)
+                if r is not None:
+                    L.append(f"| {c} | {J:g} | {st:g} | " + " | ".join(
+                        "-" if r[b] in ("nan", "") else f"{float(r[b]):.3f}" for b in BLUR) + " |")
+    return L
+
+
+def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus, theory_rows, path, extra=()):
+    L = [f"# {AXIS['title']}", "",
+         f"{AXIS['units']} 95% CIs: image-level bootstrap, paired across captures.", ""]
     if sharp is not None:
         L += [f"Sharp-target reference mAP@50: **{sharp:.3f}**", ""]
     L += ["## Single-exposure baselines (chosen on val)", "",
@@ -409,7 +434,7 @@ def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus,
               f"{kendall_tau(pr[ok], me[ok]):+.2f} over invertible codes. Full table: theory.csv."]
     if seeds:
         L += ["", "## Seed spread (test mAP@50, mean +- std over seeds)", "",
-              "| capture | J | " + " | ".join(f"v={v:g}" for v in speeds) + " | seeds |",
+              "| capture | J | " + " | ".join(f"{AXIS['short']}={v:g}" for v in speeds) + " | seeds |",
               "|---|---|" + "---|" * (len(speeds) + 1)]
         for (c, J), a in sorted(seeds.items()):
             if len(a) < 2:
@@ -417,6 +442,7 @@ def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus,
             a = np.stack(a)
             L.append(f"| {c} | {J:g} | " + " | ".join(f"{m:.3f} +- {s:.3f}" for m, s in
                                                     zip(a.mean(0), a.std(0, ddof=1))) + f" | {len(a)} |")
+    L += list(extra)
     Path(path).write_text("\n".join(L) + "\n")
 
 
@@ -426,8 +452,17 @@ def main():
     ap.add_argument("--out", default="results/settingA")
     ap.add_argument("--n_boot", type=int, default=1000)
     ap.add_argument("--no_codes", action="store_true", help="skip loading checkpoints")
+    ap.add_argument("--v2", action="store_true",
+                    help="Argoverse-HD runs: motion axis is the stride; no Tendero comparison "
+                         "(it assumes one known speed, v2 motion is real and per object)")
     args = ap.parse_args()
 
+    if args.v2:
+        AXIS.update(label="stride (real frame intervals per exposure)", short="s",
+                    title="v2: Argoverse-HD (real 30 fps motion, RIFE) + unprocessed raw + ELD sensor",
+                    units="Test split, exact Poisson shot noise, ELD read/row noise (Sony A7S2 calibration), "
+                          "14-bit ADC, M = 8. J = mean e- per photosite for a full-open frame; "
+                          "s = real frame intervals per exposure (0 = static scene).")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     root = Path(args.roots[0])
@@ -477,7 +512,7 @@ def main():
         codes = codes_of(root, Js)
         (out / "codes.json").write_text(json.dumps(codes, indent=1) + "\n")
         sigma_r = float(rows[0]["sigma_read"])
-        theory_rows = theory(codes, psnr, Js, speeds, sigma_r, oracle_psnr)
+        theory_rows = [] if args.v2 else theory(codes, psnr, Js, speeds, sigma_r, oracle_psnr)
         if theory_rows:
             with open(out / "theory.csv", "w", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=list(theory_rows[0]))
@@ -487,7 +522,7 @@ def main():
         fig_codes(codes, Js, out / "fig_codes.png")
 
     summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus, theory_rows,
-            out / "summary.md")
+            out / "summary.md", blur_table(rows, Js, LEARNED + SINGLES_DET + ["burst"]))
     fig_map_vs_J(test, boot, Js, speeds, sharp, out / "fig_map_vs_J.png")
     fig_winner(test, best, ties, Js, speeds, out / "fig_winner_map.png")
     for ref, gr in g.items():

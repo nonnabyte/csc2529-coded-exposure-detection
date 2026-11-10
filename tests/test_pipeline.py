@@ -466,3 +466,13 @@ def test_blur_bins_split_ground_truth_by_blur_length():
              "scores": torch.tensor([0.95, 0.9, 0.8, 0.7]), "labels": torch.tensor([3, 3, 3, 3])}
     m2 = Matches([match_image(pred2, gt, [3], blur_scale=2.0)])
     assert m2.map50(area="blur_fast") < 0.6 and m2.map50(area="blur_static") < 0.6
+
+
+def test_blur_table_reads_eval_rows():
+    from src.analyze import BLUR, blur_table
+    row = {"split": "test", "capture": "temporal_det", "J": 30.0, "speed": 1.0,
+           **{b: "0.5" for b in BLUR}}
+    row["map50_blur_fast"] = "nan"
+    L = blur_table([row], [30.0], ["temporal_det"])
+    assert L[-1] == "| temporal_det | 30 | 1 | 0.500 | 0.500 | 0.500 | - |"
+    assert blur_table([{**row, "split": "val"}], [30.0], ["temporal_det"]) == []
