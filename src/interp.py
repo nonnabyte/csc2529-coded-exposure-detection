@@ -26,7 +26,12 @@ class Interpolator(torch.nn.Module):
         from train_log.IFNet_HDv3 import IFNet          # noqa: E402  (official code)
         self.flownet = IFNet()
         state = torch.load(Path(rife_dir) / "train_log" / "flownet.pkl", map_location="cpu", weights_only=True)
-        self.flownet.load_state_dict({k.replace("module.", ""): v for k, v in state.items()})
+        # As the official loader (RIFE_HDv3.load_model, strict=False): the file also
+        # holds the training-only distillation "teacher"; every inference weight must load.
+        res = self.flownet.load_state_dict({k.replace("module.", ""): v for k, v in state.items()}, strict=False)
+        extra = [k for k in res.unexpected_keys if not k.startswith("teacher.")]
+        if res.missing_keys or extra:
+            raise RuntimeError(f"RIFE weights do not match: missing {res.missing_keys[:5]}, unexpected {extra[:5]}")
         self.flownet.eval().requires_grad_(False)
         self.scale, self.chunk = scale, chunk
 
