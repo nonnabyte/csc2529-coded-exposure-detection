@@ -346,7 +346,7 @@ class Trainer:
             fixed = make_batch(next(batches), self.cfg, self.dev)
             fixed_targets = self.labels(fixed[1], fixed[4])
             n = sum(len(t["boxes"]) for t in fixed_targets)
-            print(f"overfit batch: {fixed[0].shape[0]} images, {n} boxes", flush=True)
+            print(f"overfit batch: {fixed[1].shape[0]} images, {n} boxes", flush=True)
         keep = set(tc.get("keep_ckpts", ()))
         t0 = time.time()
         while self.step < tc["steps"] and not self.stop:
