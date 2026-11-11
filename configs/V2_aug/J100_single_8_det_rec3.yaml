@@ -1,0 +1,9 @@
+base: base.yaml
+name: J100_single_8_det_rec3
+code:
+  type: single
+  length: 8
+sim:
+  J: 100
+loss:
+  recon: 3.0

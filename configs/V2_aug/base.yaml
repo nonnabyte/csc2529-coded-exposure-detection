@@ -1,5 +1,7 @@
-# Overfitting ablation (scripts/grad_probe.py: detection-trained decoders fit the
-# training videos, train - val mAP up to 0.085; recon-trained ones do not).
+# Overfitting / loss-weight ablations (scripts/grad_probe.py: detection-trained decoders fit the
+# training videos, train - val mAP up to 0.085; recon-trained ones do not). At J=100,
+# recon x10 beats the 1:1 weighting by +0.02-0.03 val mAP at 20k; flip loses 0.015-0.025.
+# The rec3/rec30/temporal/J10 runs test the dose and whether it holds beyond single_8.
 base: ../V2/base.yaml
 train:
   keep_ckpts: [10000, 20000, 30000]
