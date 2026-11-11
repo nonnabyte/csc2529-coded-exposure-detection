@@ -24,8 +24,10 @@ Both are then read off the test split, so selection never sees test images.
 """
 import argparse
 import csv
+import io
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import matplotlib
@@ -100,14 +102,26 @@ class Boot:
     def __call__(self, capture, J, speed):
         key = (capture, J, speed)
         if key not in self.cache:
-            f = self.root / f"J{J:g}_{capture}" / "eval" / f"{self.split}_v{speed:g}.pt"
-            if not f.exists():
+            dump = load_dump(self.root / f"J{J:g}_{capture}" / "eval" / f"{self.split}_v{speed:g}.pt")
+            if dump is None:
                 self.cache[key] = None
                 return None
-            m = Matches(torch.load(f, weights_only=False)["matches"])
+            m = Matches(dump["matches"])
             w = self.weights.setdefault((m.n, speed), bootstrap_weights(m.n, self.n_boot, seed=int(10 * speed)))
             self.cache[key] = np.array([m.map50(wi) for wi in w])
         return self.cache[key]
+
+
+def load_dump(f):
+    """An evaluation dump, or None; reads the zstd-compressed copy (<name>.pt.zst) that
+    replaces it on the cluster once a run is finished, to save disk quota."""
+    if f.exists():
+        return torch.load(f, weights_only=False)
+    z = f.with_name(f.name + ".zst")
+    if z.exists():
+        raw = subprocess.run(["zstd", "-dcq", str(z)], check=True, capture_output=True).stdout
+        return torch.load(io.BytesIO(raw), weights_only=False)
+    return None
 
 
 def ci(x):

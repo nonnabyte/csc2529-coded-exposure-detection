@@ -1,5 +1,6 @@
 """Tiny CPU tests: shapes, STE gradients, noise statistics, motion, overfitting."""
 import math
+import shutil
 
 import pytest
 import torch
@@ -476,3 +477,18 @@ def test_blur_table_reads_eval_rows():
     L = blur_table([row], [30.0], ["temporal_det"])
     assert L[-1] == "| temporal_det | 30 | 1 | 0.500 | 0.500 | 0.500 | - |"
     assert blur_table([{**row, "split": "val"}], [30.0], ["temporal_det"]) == []
+
+
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="needs the zstd command")
+def test_analysis_reads_zstd_compressed_eval_dumps(tmp_path):
+    import subprocess
+    from src.analyze import load_dump
+    dump = {"matches": [{"a": torch.arange(3)}], "psnr": [1.5], "ssim": [0.5]}
+    f = tmp_path / "test_v0.pt"
+    torch.save(dump, f)
+    plain = load_dump(f)
+    subprocess.run(["zstd", "-q", "--rm", str(f)], check=True)
+    assert not f.exists()
+    packed = load_dump(f)
+    assert packed["psnr"] == plain["psnr"] and torch.equal(packed["matches"][0]["a"], torch.arange(3))
+    assert load_dump(tmp_path / "missing.pt") is None
