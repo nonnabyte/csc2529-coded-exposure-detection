@@ -9,6 +9,7 @@ source /w/20261/mnonna/csc2529/env.sh
 for n in J100_single_8_det J100_temporal_det J30_temporal_det J10_single_2_det; do
     src=$RUNS/V2_aug/${n}_rec10 dst=$RUNS/V2_rw/$n
     [ -f "$src/eval.csv" ] || { echo "$n: no eval.csv yet"; continue; }
+    squeue -u "$USER" -h -o "%j" | grep -qx "ev-${n}_rec10-s0" && { echo "$n: eval still running"; rm -rf "$dst"; continue; }
     mkdir -p "$dst"
     for f in "$src"/*; do [ "$(basename "$f")" = eval.csv ] || ln -sfn "$f" "$dst/"; done
     tr -d '\r' < "$src/eval.csv" | sed "s/^${n}_rec10,/${n},/; s/^${n}_rec10_ckpt/${n}_ckpt/" > "$dst/eval.csv"
