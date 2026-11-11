@@ -5,8 +5,11 @@
     python -m src.evaluate --runs ... --splits night_val --speeds 0 10 --out ...          # Setting C
     python -m src.evaluate --runs $RUNS/A_s0/J100_single_8 --no_decoder --out ...         # gate 3: raw capture
 
-Every run sees the same images, motion directions and noise draws in a
-(split, speed) cell, so captures are compared paired. Noise is true Poisson.
+Every run sees the same images, motion directions and camera metadata in a
+(split, speed) cell, so captures are compared paired. Noise is true Poisson and
+seeded per cell, but CUDA's randn/poisson depend on the GPU's SM count: the
+draws match only between jobs on the same GPU model. Noise is independent per
+image either way, so image-bootstrap CIs stay valid.
 Per cell the CSV gets mAP@50 overall and by object size, PSNR and SSIM; the
 per-image matches (src/metrics.py) and PSNRs are saved to
 <run>/eval/<split>_v<speed>.pt for bootstrap CIs.
