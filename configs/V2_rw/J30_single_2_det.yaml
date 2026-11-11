@@ -1,0 +1,3 @@
+base: ../V2/J30_single_2_det.yaml
+loss:
+  recon: 10.0

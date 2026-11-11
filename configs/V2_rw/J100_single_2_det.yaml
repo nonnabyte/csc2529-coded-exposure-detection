@@ -1,0 +1,3 @@
+base: ../V2/J100_single_2_det.yaml
+loss:
+  recon: 10.0

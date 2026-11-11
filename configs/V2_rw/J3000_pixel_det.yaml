@@ -1,0 +1,3 @@
+base: ../V2/J3000_pixel_det.yaml
+loss:
+  recon: 10.0
