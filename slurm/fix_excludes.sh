@@ -20,6 +20,8 @@ fi
 declare -A new                                   # old job id -> new job id
 declare -A train_of                              # run name -> new train job id
 
+in_s0() { scontrol show job "$1" | grep -q "/V2_s0/"; }   # V2_rw jobs have the same names
+
 bad_pending() {                                  # "<id> <name>" of pending jobs with the bad list
     for j in $(squeue -u "$USER" -h -t PD -o "%i"); do
         scontrol show job "$j" | grep -q "ExcNodeList=.*gpunode7" && squeue -h -j "$j" -o "%i %j"
@@ -52,11 +54,13 @@ echo "$(date) bad pending: $(echo "$list" | grep -c . || true); failed trains: $
 while read -r id job; do
     [ -z "$id" ] && continue
     [[ $job == ev-* || $job != *-s0 ]] && continue
+    in_s0 "$id" || continue
     name=${job%-s0}
     [ -f "configs/V2/$name.yaml" ] || { echo "skip $job (no V2 config)" >> "$LOG"; continue; }
     dep=$(dep_of "$id")
     scancel "$id"
     new[$id]=$(submit_train "$name" "$dep")
+    train_of[$name]=${new[$id]}                  # submit_train ran in a subshell
     echo "train $name $id -> ${new[$id]} dep=${dep:-none}" >> "$LOG"
 done <<< "$list"
 for name in "$@"; do
@@ -68,10 +72,13 @@ done
 # (its old dependency now points at a cancelled job)
 evals=$(echo "$list" | awk '$2 ~ /^ev-.*-s0$/')
 for name in "${!train_of[@]}"; do
-    evals="$evals"$'\n'$(squeue -u "$USER" -h -t PD -o "%i %j" | awk -v j="ev-$name-s0" '$2==j')
+    for e in $(squeue -u "$USER" -h -t PD -o "%i %j" | awk -v j="ev-$name-s0" '$2==j {print $1}'); do
+        in_s0 "$e" && evals="$evals"$'\n'"$e ev-$name-s0"
+    done
 done
 while read -r id job; do
     [ -z "$id" ] && continue
+    in_s0 "$id" || continue
     name=${job#ev-}; name=${name%-s0}
     [ -f "configs/V2/$name.yaml" ] || { echo "skip $job (no V2 config)" >> "$LOG"; continue; }
     if [ -n "${train_of[$name]:-}" ]; then dep="afterok:${train_of[$name]}"; else dep=$(dep_of "$id"); fi
