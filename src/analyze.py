@@ -50,7 +50,7 @@ SINGLES_FT = [f"single_{k}_ft" for k in (1, 2, 3, 4, 8)]     # no decoder, fine-
 CAPTURES = FIXED + LEARNED + SINGLES_DET + FOLLOW + SINGLES_FT
 POOLS = {"tuned": SINGLES, "oracle": SINGLES, "tuned_det": SINGLES_DET, "oracle_det": SINGLES_DET,
          "tuned_ft": SINGLES_FT, "oracle_ft": SINGLES_FT}
-BASELINES = ["tuned", "oracle", "tuned_det", "oracle_det", "tuned_ft", "oracle_ft"]
+BASELINES = ["tuned", "oracle", "tuned_det", "oracle_det", "tuned_ft", "oracle_ft", "oracle_test", "oracle_det_test"]
 RUN_NAME = re.compile(r"^J(\d+(?:\.\d+)?)_(.+)$")
 METRICS = ("map50", "map50_small", "map50_medium", "map50_large", "psnr", "ssim")
 BLUR = ("map50_blur_static", "map50_blur_slow", "map50_blur_medium", "map50_blur_fast")
@@ -441,7 +441,9 @@ def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus,
               "tuned_det": "tuned-per-J single with a detection-trained decoder (main control)",
               "oracle_det": "per-cell oracle single with a detection-trained decoder",
               "tuned_ft": "tuned-per-J single, no decoder, fine-tuned detector",
-              "oracle_ft": "per-cell oracle single, no decoder, fine-tuned detector"}
+              "oracle_ft": "per-cell oracle single, no decoder, fine-tuned detector",
+              "oracle_test": "best single per cell picked on test (strict upper bound, no val selection noise)",
+              "oracle_det_test": "best detection-trained single per cell picked on test (strict upper bound)"}
     for ref, gr in g.items():
         L += ["", f"## Gain over the {titles[ref]}", "",
               "mAP@50 difference [95% paired CI]; * = CI excludes 0.", ""]
@@ -514,6 +516,9 @@ def main():
     _, _, val = table(rows, "val")
     _, _, psnr = table(rows, "test", "psnr")
     sel = select_singles(val)
+    # val has few videos, so val-picked singles can be poor on test; also compare with
+    # the single picked on test itself (an upper bound for any fixed single)
+    sel.update({f"{k}_test": v for k, v in select_singles(test).items() if k in ("oracle", "oracle_det")})
     add_baselines(test, sel)
     add_baselines(psnr, sel)
     oracle_psnr = np.nanmax(np.stack([psnr[c] for c in SINGLES]), 0)
@@ -526,7 +531,8 @@ def main():
     g = {}
     for ref in sel:
         caps = {"tuned": LEARNED + ["burst", "flutter"] + SINGLES_DET, "oracle": LEARNED + ["burst", "flutter"],
-                "tuned_ft": LEARNED + SINGLES_DET, "oracle_ft": LEARNED + SINGLES_DET}.get(ref, LEARNED + FOLLOW[:5])
+                "tuned_ft": LEARNED + SINGLES_DET, "oracle_ft": LEARNED + SINGLES_DET,
+                "oracle_test": LEARNED + ["burst", "flutter"], "oracle_det_test": LEARNED}.get(ref, LEARNED + FOLLOW[:5])
         g[ref] = gains(test, boot, Js, speeds, ref, sel, caps)
     best, ties = winners(test, boot, Js, speeds)
     taus = [kendall_tau(np.array([psnr[c][i] for c in CAPTURES if c in psnr]).ravel(),
