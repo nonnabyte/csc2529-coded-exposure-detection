@@ -110,7 +110,7 @@ def main():
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     jobs = [(None, Path(args.cfg))] if args.sharp else [(Path(r), None) for r in args.runs]
     out = Path(args.out)
-    new = not out.exists()
+    new = not out.exists() or out.stat().st_size == 0   # a crashed job can leave an empty file
     with open(out, "a", newline="") as f:
         w = None
         for run, cfg_path in jobs:
