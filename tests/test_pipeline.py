@@ -492,3 +492,14 @@ def test_analysis_reads_zstd_compressed_eval_dumps(tmp_path):
     packed = load_dump(f)
     assert packed["psnr"] == plain["psnr"] and torch.equal(packed["matches"][0]["a"], torch.arange(3))
     assert load_dump(tmp_path / "missing.pt") is None
+
+
+def test_cluster_bootstrap_resamples_whole_videos():
+    from src.metrics import cluster_bootstrap_weights
+    groups = ["a"] * 5 + ["b"] * 3 + ["c"] * 2
+    w = cluster_bootstrap_weights(groups, n_boot=200, seed=1)
+    assert w.shape == (200, 10)
+    for row in w:                                   # every frame of a video gets the same count
+        assert len(set(row[:5])) == 1 and len(set(row[5:8])) == 1 and len(set(row[8:])) == 1
+        assert row[[0, 5, 8]].sum() == 3            # 3 videos drawn per resample
+    assert w.std(0).max() > 0

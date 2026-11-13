@@ -37,7 +37,7 @@ import numpy as np
 import torch
 
 from .evaluate import load_run
-from .metrics import Matches, bootstrap_weights
+from .metrics import Matches, bootstrap_weights, cluster_bootstrap_weights
 from .theory import code_stats, gain_over_best_snapshot
 
 SINGLES = ["single_1", "single_2", "single_4", "single_8"]
@@ -58,7 +58,7 @@ BLUR = ("map50_blur_static", "map50_blur_slow", "map50_blur_medium", "map50_blur
 AXIS = {"label": "speed (px / frame)", "short": "v",
         "title": "Setting A: BDD100K daytime + synthetic uniform motion",
         "units": "Test split, Poisson noise, sigma_r = 2, M = 8. J = mean e- per pixel per full-open frame; "
-                 "v = px of motion per frame."}
+                 "v = px of motion per frame.", "ci": "image"}
 
 
 # -- loading ------------------------------------------------------------------
@@ -93,10 +93,11 @@ def table(rows, split, metric="map50"):
 class Boot:
     """Bootstrap mAP@50 vectors per (capture, J, speed) on test, lazily from the
     per-image dumps. One weight matrix per speed cell, shared by every capture, so
-    differences are paired (same resampled images)."""
+    differences are paired (same resampled images). groups: one id per image (its
+    video); if given, whole videos are resampled instead of single images."""
 
-    def __init__(self, root, n_boot, split="test"):
-        self.root, self.n_boot, self.split = Path(root), n_boot, split
+    def __init__(self, root, n_boot, split="test", groups=None):
+        self.root, self.n_boot, self.split, self.groups = Path(root), n_boot, split, groups
         self.cache, self.weights = {}, {}
 
     def __call__(self, capture, J, speed):
@@ -107,9 +108,26 @@ class Boot:
                 self.cache[key] = None
                 return None
             m = Matches(dump["matches"])
-            w = self.weights.setdefault((m.n, speed), bootstrap_weights(m.n, self.n_boot, seed=int(10 * speed)))
+            if (m.n, speed) not in self.weights:
+                if self.groups is None:
+                    w = bootstrap_weights(m.n, self.n_boot, seed=int(10 * speed))
+                else:
+                    assert len(self.groups) == m.n, (len(self.groups), m.n)
+                    w = cluster_bootstrap_weights(self.groups, self.n_boot, seed=int(10 * speed))
+                self.weights[m.n, speed] = w
+            w = self.weights[m.n, speed]
             self.cache[key] = np.array([m.map50(wi) for wi in w])
         return self.cache[key]
+
+
+def video_ids(root, split):
+    """Video id of every evaluated image, in evaluation order (src.evaluate iterates
+    make_dataset(cfg, split) unshuffled; all runs of a grid share the data config)."""
+    from .train import make_dataset
+    import yaml
+    run = next(p for p in sorted(Path(root).glob("J*_*")) if (p / "config.yaml").exists())
+    ds = make_dataset(yaml.safe_load((run / "config.yaml").read_text()), split)
+    return [uid for uid, _ in ds.items]
 
 
 def load_dump(f):
@@ -402,7 +420,7 @@ def blur_table(rows, Js, captures, strides=(1.0, 4.0)):
 
 def summary(test, val, psnr, g, best, ties, sel, Js, speeds, sharp, seeds, taus, theory_rows, path, extra=()):
     L = [f"# {AXIS['title']}", "",
-         f"{AXIS['units']} 95% CIs: image-level bootstrap, paired across captures.", ""]
+         f"{AXIS['units']} 95% CIs: {AXIS['ci']}-level bootstrap, paired across captures.", ""]
     if sharp is not None:
         L += [f"Sharp-target reference mAP@50: **{sharp:.3f}**", ""]
     L += ["## Single-exposure baselines (chosen on val)", "",
@@ -465,6 +483,8 @@ def main():
     ap.add_argument("--roots", nargs="+", required=True, help="main grid first, then extra seeds")
     ap.add_argument("--out", default="results/settingA")
     ap.add_argument("--n_boot", type=int, default=1000)
+    ap.add_argument("--resample", choices=["video", "image"], default="video",
+                    help="bootstrap unit; video (default) is honest when frames of a video are correlated")
     ap.add_argument("--no_codes", action="store_true", help="skip loading checkpoints")
     ap.add_argument("--v2", action="store_true",
                     help="Argoverse-HD runs: motion axis is the stride; no Tendero comparison "
@@ -477,6 +497,7 @@ def main():
                     units="Test split, exact Poisson shot noise, ELD read/row noise (Sony A7S2 calibration), "
                           "14-bit ADC, M = 8. J = mean e- per photosite for a full-open frame; "
                           "s = real frame intervals per exposure (0 = static scene).")
+    AXIS["ci"] = args.resample
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     root = Path(args.roots[0])
@@ -501,7 +522,7 @@ def main():
     if (root / "sharp.csv").exists():
         sharp = next((float(r["map50"]) for r in csv.DictReader(open(root / "sharp.csv")) if r["split"] == "test"), None)
 
-    boot = Boot(root, args.n_boot)
+    boot = Boot(root, args.n_boot, groups=video_ids(root, "test") if args.resample == "video" else None)
     g = {}
     for ref in sel:
         caps = {"tuned": LEARNED + ["burst", "flutter"] + SINGLES_DET, "oracle": LEARNED + ["burst", "flutter"],

@@ -146,6 +146,17 @@ def bootstrap_weights(n, n_boot=1000, seed=0):
     return rng.multinomial(n, np.full(n, 1.0 / n), size=n_boot).astype(float)
 
 
+def cluster_bootstrap_weights(groups, n_boot=1000, seed=0):
+    """[n_boot, n] image counts from resampling whole groups (e.g. videos) with
+    replacement: every image of a group drawn r times is counted r times. Frames of
+    one video are strongly correlated, so resampling images alone gives CIs that are
+    too narrow."""
+    _, g = np.unique(np.asarray(groups), return_inverse=True)
+    G = g.max() + 1
+    rng = np.random.default_rng(seed)
+    return rng.multinomial(G, np.full(G, 1.0 / G), size=n_boot).astype(float)[:, g]
+
+
 def bootstrap_ci(stat, weights, alpha=0.05):
     """stat(w) -> float; returns (point estimate, lo, hi) percentile CI."""
     vals = np.array([stat(w) for w in weights])
