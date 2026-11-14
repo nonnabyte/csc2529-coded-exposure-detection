@@ -1,0 +1,3 @@
+base: ../V2/J10_single_8_det.yaml
+loss:
+  recon: 10.0
