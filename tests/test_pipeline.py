@@ -253,6 +253,34 @@ def test_overfit_one_batch_reconstruction():
 
 
 # -- detector (random weights, no download) ----------------------------------------
+def test_weighted_detector_loss_matches_plain_loss_and_weights_objects():
+    from src.detector import FrozenDetector
+    from src.train import motion_weights
+    det = FrozenDetector(pretrained=False, min_size=128, max_size=128)
+    img = torch.rand(2, 3, 96, 96)
+    targets = [{"boxes": torch.tensor([[10.0, 10.0, 50.0, 60.0], [40.0, 30.0, 90.0, 80.0]]),
+                "labels": torch.tensor([1, 3]), "speed": torch.tensor([0.5, 4.0])},
+               {"boxes": torch.zeros(0, 4), "labels": torch.zeros(0, dtype=torch.int64), "speed": torch.zeros(0)}]
+
+    def run(weights):
+        torch.manual_seed(0)                      # same proposal sampling in every call
+        return det.loss(img, targets, weights)[1]
+    plain = run(None)
+    ones = run([torch.ones(2), torch.ones(0)])
+    for k in plain:                               # all-ones weights = torchvision's loss
+        assert torch.allclose(plain[k], ones[k], rtol=1e-5, atol=1e-7), (k, plain[k], ones[k])
+    heavy = run([torch.tensor([1.0, 50.0]), torch.ones(0)])
+    assert not torch.allclose(heavy["loss_classifier"], plain["loss_classifier"])
+    assert torch.allclose(heavy["loss_rpn_box_reg"], plain["loss_rpn_box_reg"])     # RPN terms unweighted
+    assert "select_training_samples" not in vars(det.model.roi_heads)               # patch removed
+    assert len(det.model.roi_heads.box_predictor._forward_hooks) == 0
+
+    stride = torch.tensor([2.0, 2.0])
+    assert motion_weights(targets, stride, {"det": 1.0}) is None
+    w = motion_weights(targets, stride, {"motion_weight": 4.0, "motion_thr": 5.0})
+    assert w[0].tolist() == [1.0, 5.0] and len(w[1]) == 0      # blur 1 px and 8 px
+
+
 def test_detector_loss_gradient_reaches_images():
     from src.detector import FrozenDetector
     det = FrozenDetector(pretrained=False, min_size=128, max_size=128)

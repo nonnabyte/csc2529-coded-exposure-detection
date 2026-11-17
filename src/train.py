@@ -4,6 +4,7 @@
     python -m src.train --config ... --overfit        # fit one fixed batch (pipeline check)
 
 Loss = w_det * L_det + w_rec * L1(recon, sharp middle frame) + w_reg * open-fraction penalty.
+`loss.motion_weight` > 0 up-weights objects that move during the exposure in L_det (motion_weights).
 Each Setting-A run has one light level J (EXPERIMENT_PLAN, Sec. 6); speeds and
 directions are sampled per image. The code is held fixed for the first
 `train.code_warmup` steps so the decoder can adapt before the code moves
@@ -190,6 +191,18 @@ def render(camera, decoder, sub, J, noise="gaussian", speed=None):
     return camera.finish(out) if hasattr(camera, "finish") else out
 
 
+def motion_weights(targets, stride, lc):
+    """Per-object detection-loss weights: 1 + loss.motion_weight for objects whose
+    blur over the full-open exposure (track speed x stride, px; the quantity behind
+    metrics.BLUR_BINS) is at least loss.motion_thr. None (plain loss) when
+    loss.motion_weight is 0 or the data has no track speeds."""
+    lam = lc.get("motion_weight", 0.0)
+    if not lam or stride is None or targets is None or any("speed" not in t for t in targets):
+        return None
+    thr = lc.get("motion_thr", 5.0)
+    return [1.0 + lam * (t["speed"] * s >= thr).float() for t, s in zip(targets, stride)]
+
+
 def psnr(x, y):
     mse = F.mse_loss(x.clamp(0, 1), y, reduction="none").flatten(1).mean(1)
     return (-10 * torch.log10(mse.clamp_min(1e-10))).mean()
@@ -275,7 +288,7 @@ class Trainer:
         terms = {"recon": F.l1_loss(recon, target)}
         total = self.w_rec * terms["recon"]
         if self.w_det > 0:
-            det, parts = self.detector.loss(recon, targets)
+            det, parts = self.detector.loss(recon, targets, motion_weights(targets, speed, self.cfg["loss"]))
             terms["det"] = det
             terms.update(parts)
             total = total + self.w_det * det

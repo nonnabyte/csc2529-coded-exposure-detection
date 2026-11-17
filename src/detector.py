@@ -6,8 +6,12 @@ eval mode so running statistics never change; gradients still flow to the
 input images, which is all the code and decoder need. `trainable=True` unfreezes
 the weights (normalization statistics stay fixed) for the fine-tuned-detector
 baseline.
+
+`loss(..., weights=...)` weights every ground-truth object in the RoI-head terms
+(used to up-weight objects that move during the exposure; see train.motion_weights).
 """
 import torch
+import torch.nn.functional as F
 from torch import nn
 from torchvision.models import detection as tvd
 
@@ -39,17 +43,36 @@ class FrozenDetector(nn.Module):
         self.model.eval()
         return self
 
-    def loss(self, images, targets):
+    def loss(self, images, targets, weights=None):
         """images: [B, 3, H, W] in [0, 1]; targets: list of {boxes, labels}.
-        Returns (total loss, dict of detached loss terms)."""
+        weights: optional list of per-object weights [n_gt] per image; they reweight
+        loss_classifier and loss_box_reg (see _weighted_roi_loss), the RPN terms stay
+        unweighted. Returns (total loss, dict of detached loss terms)."""
         self.model.train()
         for m in self.model.modules():
             if isinstance(m, nn.modules.batchnorm._BatchNorm):
                 m.eval()
+        rh, stash, hook = self.model.roi_heads, {}, None
+        if weights is not None:
+            # keep what torchvision's RoI head samples and predicts, to redo its loss with weights
+            select = rh.select_training_samples
+
+            def keep_samples(proposals, tgts):
+                out = select(proposals, tgts)
+                stash["matched"], stash["labels"], stash["reg"] = out[1], out[2], out[3]
+                return out
+            rh.select_training_samples = keep_samples
+            hook = rh.box_predictor.register_forward_hook(lambda m, i, o: stash.update(pred=o))
         try:
             losses = self.model(list(images), targets)
         finally:
             self.model.eval()
+            if weights is not None:
+                del rh.select_training_samples           # back to the class method
+                hook.remove()
+        if weights is not None:
+            losses["loss_classifier"], losses["loss_box_reg"] = _weighted_roi_loss(
+                *stash["pred"], stash["labels"], stash["reg"], stash["matched"], weights)
         total = sum(losses.values())
         return total, {k: v.detach() for k, v in losses.items()}
 
@@ -71,3 +94,20 @@ class FrozenDetector(nn.Module):
                 keep &= torch.isin(det["labels"], torch.as_tensor(classes, device=det["labels"].device))
             out.append({"boxes": det["boxes"][keep], "labels": det["labels"][keep]})
         return out
+
+
+def _weighted_roi_loss(class_logits, box_regression, labels, regression_targets, matched_idxs, weights):
+    """torchvision's fastrcnn_loss with one weight per sampled proposal: the weight of
+    its matched ground-truth object for positives, 1 for background. Both terms are
+    divided by the sum of the weights, so all-ones weights give exactly the original
+    loss (mean cross-entropy; smooth-L1 summed over positives / number of proposals)."""
+    w = torch.cat([torch.where(l > 0, wi.to(class_logits.dtype)[m] if len(wi) else torch.ones_like(l, dtype=class_logits.dtype),
+                               torch.ones_like(l, dtype=class_logits.dtype))
+                   for l, m, wi in zip(labels, matched_idxs, weights)])
+    labels = torch.cat(labels)
+    regression_targets = torch.cat(regression_targets)
+    cls = (w * F.cross_entropy(class_logits, labels, reduction="none")).sum() / w.sum()
+    pos = torch.where(labels > 0)[0]
+    box_regression = box_regression.reshape(len(labels), box_regression.size(-1) // 4, 4)
+    box = F.smooth_l1_loss(box_regression[pos, labels[pos]], regression_targets[pos], beta=1 / 9, reduction="none")
+    return cls, (w[pos, None] * box).sum() / w.sum()
