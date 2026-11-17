@@ -1,0 +1,5 @@
+base: ../V2/J30_pixel_det.yaml
+loss:
+  recon: 10.0
+  motion_weight: 16.0
+  motion_thr: 5.0
