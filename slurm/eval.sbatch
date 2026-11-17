@@ -4,7 +4,7 @@
 #SBATCH -J csc2529-eval
 #SBATCH -p gpunodes
 #SBATCH --gres=gpu:1
-#SBATCH --exclude=gpunode16,gpunode1,gpunode28   # 16: A4500 crashes on 7x7 convs; 1, 28: 12 GB A2000s (v2 OOM)
+#SBATCH --exclude=gpunode1,gpunode28   # 12 GB A2000s (v2 OOM); gpunode16 (crashes on 7x7 convs) is excluded by submit_grid.sh while it exists
 #SBATCH -c 4
 #SBATCH --mem=24G
 #SBATCH -t 12:00:00
