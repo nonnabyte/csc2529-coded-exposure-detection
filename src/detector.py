@@ -70,6 +70,7 @@ class FrozenDetector(nn.Module):
             if weights is not None:
                 del rh.select_training_samples           # back to the class method
                 hook.remove()
+        self.last_roi = stash or None        # sampled proposals of the last weighted call (scripts/loss_share.py)
         if weights is not None:
             losses["loss_classifier"], losses["loss_box_reg"] = _weighted_roi_loss(
                 *stash["pred"], stash["labels"], stash["reg"], stash["matched"], weights)
