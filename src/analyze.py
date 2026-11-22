@@ -154,7 +154,11 @@ def select_singles(val):
     sel = {}
     for name, pool in POOLS.items():
         if not all(c in val for c in pool):
-            continue
+            # a grid without every exposure length (V2_fast has no single_3_det) still gets
+            # its detection-trained baselines from the lengths it has
+            pool = [c for c in pool if c in val]
+            if len(pool) < 3 or not name.endswith("_det"):
+                continue
         s = np.stack([val[c] for c in pool])                  # [k, nJ, nV]
         s = np.where(np.isnan(s), -np.inf, s)
         nJ, nV = s.shape[1:]
@@ -522,7 +526,7 @@ def main():
     sel.update({f"{k}_test": v for k, v in select_singles(test).items() if k in ("oracle", "oracle_det")})
     add_baselines(test, sel)
     add_baselines(psnr, sel)
-    oracle_psnr = np.nanmax(np.stack([psnr[c] for c in SINGLES]), 0)
+    oracle_psnr = np.nanmax(np.stack([psnr[c] for c in SINGLES]), 0) if all(c in psnr for c in SINGLES) else None
 
     sharp = None
     if (root / "sharp.csv").exists():

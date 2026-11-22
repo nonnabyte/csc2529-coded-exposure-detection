@@ -75,7 +75,7 @@ class CameraV2(nn.Module):
             per = rate.view(B, self.n, M // self.n, *rate.shape[2:]).sum(2)    # [B, n, 4, h, w]
             expected = per.mean(dim=(1, 2, 3, 4))                        # [B] e- per readout
             K = self.sensor.gain(expected)                               # same ISO for every readout
-            D = self.sensor.capture(per.flatten(1, 2), K, generator, noise).view_as(per)
+            D = self.sensor.capture(per.flatten(1, 2), K, generator, noise, readouts=self.n).view_as(per)
             y = (D / (K * expected).view(B, 1, 1, 1, 1)).flatten(1, 2)
         else:
             c = self.code(H, W, J, speed) if self.code.conditional else \

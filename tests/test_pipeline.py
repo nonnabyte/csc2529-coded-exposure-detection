@@ -185,6 +185,21 @@ def test_conditional_code_speed_only_at_fixed_J():
     assert code.bin_index(J, torch.tensor([0.0, 2.0, 5.0, 10.0, 20.0])).tolist() == [0, 0, 1, 2, 3]
 
 
+def test_burst_row_noise_is_independent_per_readout():
+    from src.sensor import Sensor
+    torch.manual_seed(0)
+    s, n = Sensor(), 8
+    K = torch.full((1,), s.p["K_max"])
+    D = s.capture(torch.zeros(1, 4 * n, 64, 256), K, readouts=n).view(n, 4, 64, 256)
+    rows = D.mean(3)                                    # [n, 4, 64]: row noise + averaged read noise
+    c = torch.corrcoef(rows.flatten(0, 1))              # [4n, 4n] between (readout, plane) row profiles
+    same = c[0, 1:4].mean()                             # planes of one readout share its banding
+    other = c[:4, 4:].abs().mean()                      # different readouts do not
+    assert same > 0.6 and other < 0.3, (float(same), float(other))
+    single = s.capture(torch.zeros(1, 4, 64, 256), K).view(4, 64, 256).mean(2)
+    assert torch.corrcoef(single)[0, 1:].mean() > 0.6
+
+
 def test_burst_pays_read_noise_n_times():
     torch.manual_seed(0)
     n, sigma, light = M, 3.0, 50.0                  # one readout per slot, as in the plan

@@ -63,7 +63,7 @@ def capture_name(cfg):
 
 
 @torch.no_grad()
-def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=None):
+def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=None, noise="poisson"):
     """camera=None evaluates the sharp target itself (reference upper bound)."""
     classes = cfg["detector"].get("classes") or COCO_CLASSES
     g = torch.Generator(device=device).manual_seed(seed)            # directions
@@ -76,7 +76,7 @@ def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=Non
         if camera is None:
             recon = target
         else:
-            recon = render(camera, decoder, sub, Jb, "poisson", code_condition(cfg, v, targets)).clamp(0, 1)
+            recon = render(camera, decoder, sub, Jb, noise, code_condition(cfg, v, targets)).clamp(0, 1)
         preds = detector.predict(recon)
         for p, t in zip(preds, targets):
             per_image.append(match_image({k: x.cpu() for k, x in p.items()},
@@ -105,6 +105,9 @@ def main():
     ap.add_argument("--ckpt", default="ckpt_last.pt", help="checkpoint file inside each run dir")
     ap.add_argument("--no_decoder", action="store_true",
                     help="feed the tone-mapped capture to the detector (gate 3); rows tagged _raw")
+    ap.add_argument("--noise", default="poisson", choices=["poisson", "gaussian"],
+                    help="shot noise at evaluation; gaussian = the training approximation "
+                         "(train / test mismatch check); rows and dumps tagged _gauss")
     args = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -120,6 +123,8 @@ def main():
             else:
                 cfg, camera, decoder, step = load_run(run, dev, args.ckpt)
                 tag = "" if args.ckpt == "ckpt_last.pt" else f"_{Path(args.ckpt).stem}"
+                if args.noise != "poisson":
+                    tag += "_gauss"
                 if args.no_decoder:
                     decoder, tag = ToneMapOnly(camera.in_channels, getattr(camera, "n", 1)), tag + "_raw"
                 name, dump_dir = run.name + tag, run / f"eval{tag}"
@@ -132,7 +137,7 @@ def main():
                 speeds = [0.0] if run is None else args.speeds
                 for j, speed in enumerate(speeds):
                     seed = 1000 * (["val", "test", "night_val", "dark"].index(split) + 1) + j
-                    row, dump = eval_cell(cfg, camera, decoder, detector, loader, speed, seed, dev, args.J)
+                    row, dump = eval_cell(cfg, camera, decoder, detector, loader, speed, seed, dev, args.J, args.noise)
                     J = args.J if args.J is not None else cfg["sim"].get("J")
                     cap = "sharp" if run is None else capture_name(cfg) + ("_raw" if args.no_decoder else "")
                     row = {"run": name, "capture": cap,

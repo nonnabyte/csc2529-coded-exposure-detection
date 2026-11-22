@@ -77,8 +77,10 @@ class Sensor:
             else c["sigma"] * torch.randn_like(K)
         return torch.exp(c["slope"] * K.log() + c["bias"] + jitter) * self.read_scale
 
-    def capture(self, electrons, K, generator=None, noise="poisson"):
-        """electrons: expected e- [B, C, H, W] (C = 4 Bayer planes); K: [B] DN / e-.
+    def capture(self, electrons, K, generator=None, noise="poisson", readouts=1):
+        """electrons: expected e- [B, C, H, W] (C = 4 Bayer planes per readout,
+        readout-major for a burst); K: [B] DN / e-. Every readout draws its own row
+        noise (banding differs from frame to frame, so a burst averages it down).
         noise: "poisson" (exact, evaluation), "gaussian" (shot noise as
         e + sqrt(e) * eps so gradients reach the code; rounding passes
         gradients straight through, clipped pixels pass none), or "none".
@@ -98,9 +100,11 @@ class Sensor:
         e = e.clamp(0.0, self.full_well)        # saturated pixels carry no gradient
         D = e * Kb
         D = D + tukey_lambda(e.shape, self._lambda(K), self._scale(K, "G_scale", generator), generator, e.device)
-        row = self._scale(K, "R_scale", generator).view(-1, 1, 1, 1) * \
-            torch.randn(e.shape[0], 1, e.shape[2], 1, generator=generator, device=e.device)
-        D = D + row
+        B, C, H = e.shape[:3]
+        row = torch.randn(B, 1, H, 1, generator=generator, device=e.device) if readouts == 1 else \
+            torch.randn(B, readouts, 1, H, 1, generator=generator, device=e.device) \
+            .expand(B, readouts, C // readouts, H, 1).reshape(B, C, H, 1)
+        D = D + self._scale(K, "R_scale", generator).view(-1, 1, 1, 1) * row
         D = D + (torch.round(D) - D).detach()                       # quantization (straight-through)
         return D.clamp(-float(self.p["black"]), float(self.white))   # raw keeps noise below black
 

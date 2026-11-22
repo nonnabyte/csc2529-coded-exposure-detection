@@ -213,8 +213,10 @@ def code_condition(cfg, stride, targets):
     would measure it from the previous frames), so it bounds what adapting to the
     scene's motion can give."""
     oc = cfg["code"]
-    if oc.get("cond_on", "stride") != "blur" or stride is None or targets is None:
+    if oc.get("cond_on", "stride") != "blur":
         return stride
+    if targets is None or any("speed" not in t for t in targets):
+        raise ValueError("code.cond_on: blur needs the labelled track speeds (loss.det > 0, Argoverse data)")
     q = oc.get("cond_q", 0.9)
     return torch.stack([torch.quantile(t["speed"].float(), q) * s if len(t["speed"]) else s * 0
                         for t, s in zip(targets, stride)])
