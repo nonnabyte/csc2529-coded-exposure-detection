@@ -25,7 +25,7 @@ from torchmetrics.functional.image import structural_similarity_index_measure as
 from .data import COCO_CLASSES
 from .decoder import ToneMapOnly, build_decoder
 from .metrics import BLUR_BINS, Matches, match_image
-from .train import build_detector, load_config, make_batch, make_camera, make_dataset, make_loader, render
+from .train import build_detector, code_condition, load_config, make_batch, make_camera, make_dataset, make_loader, render
 
 SPEEDS = [0.0, 2.0, 5.0, 10.0, 20.0]       # px of motion per frame (EXPERIMENT_PLAN, Sec. 4)
 
@@ -76,7 +76,7 @@ def eval_cell(cfg, camera, decoder, detector, loader, speed, seed, device, J=Non
         if camera is None:
             recon = target
         else:
-            recon = render(camera, decoder, sub, Jb, "poisson", v).clamp(0, 1)
+            recon = render(camera, decoder, sub, Jb, "poisson", code_condition(cfg, v, targets)).clamp(0, 1)
         preds = detector.predict(recon)
         for p, t in zip(preds, targets):
             per_image.append(match_image({k: x.cpu() for k, x in p.items()},

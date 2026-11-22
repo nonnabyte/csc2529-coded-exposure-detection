@@ -4,6 +4,7 @@
     python -m src.train --config ... --overfit        # fit one fixed batch (pipeline check)
 
 Loss = w_det * L_det + w_rec * L1(recon, sharp middle frame) + w_reg * open-fraction penalty.
+`code.type: conditional` picks one learned code per motion bin (code_condition).
 `loss.motion_weight` > 0 up-weights objects that move during the exposure in L_det (motion_weights).
 Each Setting-A run has one light level J (EXPERIMENT_PLAN, Sec. 6); speeds and
 directions are sampled per image. The code is held fixed for the first
@@ -203,6 +204,22 @@ def motion_weights(targets, stride, lc):
     return [1.0 + lam * (t["speed"] * s >= thr).float() for t, s in zip(targets, stride)]
 
 
+def code_condition(cfg, stride, targets):
+    """What a conditional code is selected by, per image. Default: the stride (the
+    scene's motion scale, known to the camera like ego-speed). code.cond_on: blur
+    uses the blur length (px over the full-open exposure) of the image's objects:
+    the code.cond_q quantile (default 0.9) of track speed x stride, 0 without
+    objects. It comes from the labels, i.e. an oracle motion estimate (a camera
+    would measure it from the previous frames), so it bounds what adapting to the
+    scene's motion can give."""
+    oc = cfg["code"]
+    if oc.get("cond_on", "stride") != "blur" or stride is None or targets is None:
+        return stride
+    q = oc.get("cond_q", 0.9)
+    return torch.stack([torch.quantile(t["speed"].float(), q) * s if len(t["speed"]) else s * 0
+                        for t, s in zip(targets, stride)])
+
+
 def psnr(x, y):
     mse = F.mse_loss(x.clamp(0, 1), y, reduction="none").flatten(1).mean(1)
     return (-10 * torch.log10(mse.clamp_min(1e-10))).mean()
@@ -284,7 +301,7 @@ class Trainer:
 
     # -- one optimisation step ------------------------------------------------
     def losses(self, sub, target, J, speed, targets, noise="gaussian"):
-        recon = render(self.camera, self.decoder, sub, J, noise, speed)
+        recon = render(self.camera, self.decoder, sub, J, noise, code_condition(self.cfg, speed, targets))
         terms = {"recon": F.l1_loss(recon, target)}
         total = self.w_rec * terms["recon"]
         if self.w_det > 0:
@@ -336,7 +353,8 @@ class Trainer:
             psnrs = []
             for raw in loader:
                 sub, target, J, speed, targets = make_batch(raw, self.cfg, self.dev, g, speed=v)
-                recon = render(self.camera, self.decoder, sub, J, "poisson", speed).clamp(0, 1)
+                recon = render(self.camera, self.decoder, sub, J, "poisson",
+                               code_condition(self.cfg, speed, targets)).clamp(0, 1)
                 psnrs.append(float(psnr(recon, target)))
                 metric.update([{k: x.cpu() for k, x in d.items()} for d in self.detector.predict(recon)],
                               [{k: x.cpu() for k, x in d.items()} for d in self.labels(target, targets)])

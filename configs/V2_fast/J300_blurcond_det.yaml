@@ -1,0 +1,12 @@
+base: base.yaml
+name: J300_blurcond_det
+code:
+  type: conditional
+  light_bins: 1
+  cond_on: blur          # 0.9 quantile of object blur (px) in the image, from the labels
+  cond_edges: [1, 5, 15] # metrics.BLUR_BINS
+  append_code: true
+loss:
+  recon: 10.0
+sim:
+  J: 300

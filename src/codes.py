@@ -81,16 +81,22 @@ class LearnedCode(nn.Module):
 class ConditionalCode(nn.Module):
     """A lookup table of learnable codes, one per (light, speed) bin, chosen per
     sample from the capture conditions (light is what auto-exposure meters;
-    speed would come from ego-motion). Bins are uniform in log-light and speed.
+    speed would come from ego-motion). Bins are uniform in log-light and speed, or
+    split at `speed_edges` (ascending inner edges, e.g. blur lengths in px) if given.
     forward(H, W, light, speed) -> [B, M, H, W]."""
 
     learnable = True
     conditional = True
 
     def __init__(self, M, tile=None, light_bins=3, speed_bins=1, light_range=(1, 100),
-                 speed_range=(0, 32), init="random", init_open=0.5, init_scale=0.5, seed=0, init_len=4):
+                 speed_range=(0, 32), init="random", init_open=0.5, init_scale=0.5, seed=0, init_len=4,
+                 speed_edges=None):
         super().__init__()
         k = 1 if tile is None else tile
+        self.speed_edges = None if speed_edges is None else [float(e) for e in speed_edges]
+        if self.speed_edges is not None:
+            assert self.speed_edges == sorted(self.speed_edges), "speed_edges must be ascending"
+            speed_bins = len(self.speed_edges) + 1
         self.nl, self.ns = light_bins, speed_bins
         self.light_range, self.speed_range = tuple(light_range), tuple(speed_range)
         g = torch.Generator().manual_seed(seed)
@@ -113,7 +119,12 @@ class ConditionalCode(nn.Module):
             return i
         if speed is None:
             raise ValueError("speed-conditioned code needs the speed of each sample")
-        return i * self.ns + self._bin(speed, *self.speed_range, self.ns)
+        if self.speed_edges is not None:       # bin b holds edges[b-1] <= speed < edges[b]
+            j = torch.bucketize(speed, torch.tensor(self.speed_edges, device=speed.device, dtype=speed.dtype),
+                                right=True)
+        else:
+            j = self._bin(speed, *self.speed_range, self.ns)
+        return i * self.ns + j
 
     def forward(self, H, W, light, speed=None):
         c = binarize_ste(self.logits)[self.bin_index(light, speed)]       # [B, M, k, k]
@@ -207,7 +218,7 @@ def build_code(cfg, M, sim=None):
         J = sim.get("J")
         light_range = cfg.get("light_range", J if isinstance(J, (list, tuple)) else (3, 3000))
         return ConditionalCode(M, cfg.get("tile"), cfg.get("light_bins", 3), cfg.get("speed_bins", 1),
-                               light_range, sim.get("speed", (0, 20)), **init)
+                               light_range, sim.get("speed", (0, 20)), **init, speed_edges=cfg.get("cond_edges"))
     if kind == "stagger":
         return FixedCode(stagger_pattern(M, cfg.get("tile", 4), cfg["length"]))
     if kind == "short":

@@ -158,6 +158,21 @@ def test_conditional_code_bins_and_capture():
     assert used.tolist() == [True, True, False, False, True, True]
 
 
+def test_conditional_code_speed_edges_and_blur_condition():
+    from src.train import code_condition
+    code = build_code({"type": "conditional", "light_bins": 1, "cond_edges": [1, 5, 15]}, M, {"J": 30, "speed": [0, 8]})
+    assert code.ns == 4 and code.logits.shape[0] == 4
+    J = torch.full((6,), 30.0)
+    blur = torch.tensor([0.0, 0.99, 1.0, 4.9, 15.0, 400.0])
+    assert code.bin_index(J, blur).tolist() == [0, 0, 1, 1, 3, 3]
+    assert torch.equal(code(8, 8, J, blur)[4], code(8, 8, J, blur)[5])
+    stride = torch.tensor([2.0, 4.0, 4.0])
+    targets = [{"speed": torch.tensor([0.0, 1.0, 10.0])}, {"speed": torch.zeros(0)}, {"speed": torch.tensor([3.0])}]
+    assert code_condition({"code": {"type": "conditional"}}, stride, targets) is stride
+    b = code_condition({"code": {"cond_on": "blur", "cond_q": 1.0}}, stride, targets)
+    assert b.tolist() == [20.0, 0.0, 12.0]
+
+
 def test_conditional_code_light_only_tiled():
     code = build_code({"type": "conditional", "tile": 4, "light_bins": 3}, M, {"J": [1, 100]})
     c = code(8, 8, torch.tensor([2.0, 50.0]))

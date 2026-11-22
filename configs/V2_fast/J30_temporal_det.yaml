@@ -1,0 +1,8 @@
+base: base.yaml
+name: J30_temporal_det
+code:
+  type: temporal
+loss:
+  recon: 10.0
+sim:
+  J: 30

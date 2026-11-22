@@ -1,0 +1,9 @@
+base: base.yaml
+name: J100_flinit_det
+code:
+  type: temporal
+  init: flutter
+loss:
+  recon: 10.0
+sim:
+  J: 100

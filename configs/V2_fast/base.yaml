@@ -1,0 +1,8 @@
+# V2_fast: the v2 grid with exposures up to 8 real frame intervals (267 ms of real motion,
+# or 8x faster motion in 1/30 s) instead of 4. In the main grid only 14 % of test objects blur
+# by >= 15 px even at stride 4, so grid mAP barely sees motion (results/settingV2_motion).
+base: ../V2/base.yaml
+sim:
+  speed: [0.0, 8.0]
+train:
+  val_speeds: [2.0, 8.0]

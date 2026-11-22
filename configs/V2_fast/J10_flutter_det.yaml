@@ -1,0 +1,9 @@
+base: base.yaml
+name: J10_flutter_det
+code:
+  type: flutter
+  flutter_open: 0.5
+loss:
+  recon: 10.0
+sim:
+  J: 10
