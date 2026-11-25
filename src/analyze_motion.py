@@ -30,7 +30,8 @@ from .analyze import LEARNED, SINGLES_DET, ci, load_dump, video_ids
 from .metrics import BLUR_BINS, Matches, cluster_bootstrap_weights
 
 BINS = list(BLUR_BINS)
-CAPS = SINGLES_DET + LEARNED + ["burst"]
+ADAPTIVE = ["cond_det", "blurcond_det", "flinit_det", "flutter_det", "burst_det"]     # V2_fast
+CAPS = SINGLES_DET + LEARNED + ["burst"] + ADAPTIVE
 
 
 def cell(root, capture, J, stride, weights):
@@ -58,7 +59,8 @@ def best_single(res, J, s, b):
 def fig_tradeoff(res, Js, strides, path):
     fig, axes = plt.subplots(len(strides), len(Js), figsize=(3.1 * len(Js), 2.9 * len(strides)), squeeze=False)
     style = {"temporal_det": ("C3", "*"), "temporal_rec": ("C3", "x"), "pixel_det": ("C0", "*"),
-             "pixel_rec": ("C0", "x"), "burst": ("C2", "s")}
+             "pixel_rec": ("C0", "x"), "burst": ("C2", "s"), "burst_det": ("C2", "D"), "cond_det": ("C1", "*"),
+             "blurcond_det": ("C4", "*"), "flinit_det": ("C5", "^"), "flutter_det": ("C6", "v")}
     for r, s in enumerate(strides):
         for q, J in enumerate(Js):
             ax = axes[r, q]
@@ -142,9 +144,9 @@ def main():
                     else:
                         cells.append("-")
                 L.append(f"| {c} | " + " | ".join(cells) + " |")
-    L += ["", "## Learned code - best detection-trained single of the same bin (picked on test)", "",
+    L += ["", "## Capture - best detection-trained single of the same bin (picked on test)", "",
           "mAP@50 difference [95% paired CI]; * = CI excludes 0; (k) = exposure length of that single."]
-    for c in LEARNED:
+    for c in [c for c in LEARNED + ADAPTIVE if any(k[0] == c for k in res)]:
         for b in BINS:
             L += ["", f"**{c}, {b.split('_')[1]} objects**", "",
                   "| J | " + " | ".join(f"stride {s:g}" for s in args.strides) + " |",
