@@ -1,0 +1,9 @@
+base: base.yaml
+name: J300_burst4_det
+code:
+  type: burst
+  n: 4               # readouts per exposure (each sums 2 slots)
+loss:
+  recon: 10.0
+sim:
+  J: 300

@@ -23,3 +23,6 @@ Rerun 2026-11-25: cond_det and blurcond_det first inherited base.yaml's `code.ti
 `tile: null`: one global temporal code per bin, as intended.
 Seeds 1-2 for the decisive cells (J100, J300: cond_det, blurcond_det, temporal_det, single_{2,4,8}_det,
 burst_det) go to $RUNS/V2_fast_seed1 / V2_fast_seed2.
+burst2_det / burst4_det (J30, J100, J300): bursts of 2 and 4 readouts, detection-trained. burst_det (8
+readouts) is the only capture that keeps both static and fast objects; these ask how few readouts that needs
+(read noise is paid once per readout).

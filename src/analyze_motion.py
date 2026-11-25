@@ -30,7 +30,7 @@ from .analyze import LEARNED, SINGLES_DET, ci, load_dump, video_ids
 from .metrics import BLUR_BINS, Matches, cluster_bootstrap_weights
 
 BINS = list(BLUR_BINS)
-ADAPTIVE = ["cond_det", "blurcond_det", "flinit_det", "flutter_det", "burst_det"]     # V2_fast
+ADAPTIVE = ["cond_det", "blurcond_det", "flinit_det", "flutter_det", "burst_det", "burst2_det", "burst4_det"]  # V2_fast
 CAPS = SINGLES_DET + LEARNED + ["burst"] + ADAPTIVE
 
 
@@ -60,7 +60,8 @@ def fig_tradeoff(res, Js, strides, path):
     fig, axes = plt.subplots(len(strides), len(Js), figsize=(3.1 * len(Js), 2.9 * len(strides)), squeeze=False)
     style = {"temporal_det": ("C3", "*"), "temporal_rec": ("C3", "x"), "pixel_det": ("C0", "*"),
              "pixel_rec": ("C0", "x"), "burst": ("C2", "s"), "burst_det": ("C2", "D"), "cond_det": ("C1", "*"),
-             "blurcond_det": ("C4", "*"), "flinit_det": ("C5", "^"), "flutter_det": ("C6", "v")}
+             "blurcond_det": ("C4", "*"), "flinit_det": ("C5", "^"), "flutter_det": ("C6", "v"),
+             "burst2_det": ("C8", "D"), "burst4_det": ("C9", "D")}
     for r, s in enumerate(strides):
         for q, J in enumerate(Js):
             ax = axes[r, q]

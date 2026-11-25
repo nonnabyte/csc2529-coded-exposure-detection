@@ -46,7 +46,8 @@ LEARNED = ["temporal_det", "temporal_rec", "pixel_det", "pixel_rec"]
 SINGLES_DET = [f"single_{k}_det" for k in (1, 2, 3, 4, 8)]   # control: fixed code, detection-trained decoder
 FOLLOW = ["cond_det", "flutter_det", "m16_temporal_det", "m16_flinit_det", "burst_det"] + \
     [f"m16_single_{k}_det" for k in (2, 3, 4, 6, 8)] + \
-    ["blurcond_det", "flinit_det"]             # V2_fast: code per image-blur bin; temporal code from a flutter init
+    ["blurcond_det", "flinit_det",             # V2_fast: code per image-blur bin; temporal code from a flutter init
+     "burst2_det", "burst4_det"]               # V2_fast: bursts of 2 / 4 readouts (how many readouts are needed?)
 SINGLES_FT = [f"single_{k}_ft" for k in (1, 2, 3, 4, 8)]     # no decoder, fine-tuned detector
 CAPTURES = FIXED + LEARNED + SINGLES_DET + FOLLOW + SINGLES_FT
 POOLS = {"tuned": SINGLES, "oracle": SINGLES, "tuned_det": SINGLES_DET, "oracle_det": SINGLES_DET,
