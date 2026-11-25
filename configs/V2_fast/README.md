@@ -17,3 +17,9 @@ Fixed before running: cond_det is compared with the best single per stride (orac
 motion-adaptive code against a motion-adaptive exposure time; blurcond_det with singles switched
 per image on the same blur bins.
   EVAL_ARGS="--speeds 0 2 4 8 --n_images 100000" bash slurm/submit_grid.sh V2_fast 0 configs/V2_fast/J*.yaml
+
+Rerun 2026-11-25: cond_det and blurcond_det first inherited base.yaml's `code.tile: 4` and so learned a
+4x4 per-pixel tile per bin (kept in $RUNS/V2_fast_tiled; the tiles came out almost uniform). They now set
+`tile: null`: one global temporal code per bin, as intended.
+Seeds 1-2 for the decisive cells (J100, J300: cond_det, blurcond_det, temporal_det, single_{2,4,8}_det,
+burst_det) go to $RUNS/V2_fast_seed1 / V2_fast_seed2.

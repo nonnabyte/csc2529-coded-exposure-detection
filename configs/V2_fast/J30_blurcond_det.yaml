@@ -2,6 +2,7 @@ base: base.yaml
 name: J30_blurcond_det
 code:
   type: conditional
+  tile: null             # one global code per bin (base.yaml's 4x4 tile is for the pixel code)
   light_bins: 1
   cond_on: blur          # 0.9 quantile of object blur (px) in the image, from the labels
   cond_edges: [1, 5, 15] # metrics.BLUR_BINS
