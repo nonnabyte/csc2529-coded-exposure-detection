@@ -1,0 +1,7 @@
+# V2_ft: the faster-motion grid (V2_fast) with the detector fine-tuned jointly with the
+# decoder and the code, instead of frozen. Checks whether "learned codes do not beat the
+# best exposure length" depends on a detector that never adapts to the capture.
+# Normalization statistics stay fixed; detector lr is detector.lr of V2/base.yaml (2e-5).
+base: ../V2_fast/base.yaml
+detector:
+  trainable: true
