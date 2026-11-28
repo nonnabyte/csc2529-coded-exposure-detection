@@ -1,0 +1,9 @@
+# V2_m16: the faster-motion grid (V2_fast) with 16 shutter slots per frame instead of 8.
+# sub_per_slot 1 keeps the same 16 interpolated sub-frames per exposure as V2_fast (8 x 2), so
+# the scene rendering is identical and a k-slot single exposure of V2_fast equals a 2k-slot one
+# here. New here: 65,536 possible codes instead of 256, and the in-between exposure lengths
+# 3, 6 and 12 of 16 (so the single-exposure baseline also gets the finer time grid).
+base: ../V2_fast/base.yaml
+sim:
+  M: 16
+  sub_per_slot: 1

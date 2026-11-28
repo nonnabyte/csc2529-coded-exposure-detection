@@ -1,0 +1,12 @@
+base: base.yaml
+name: J100_cond_det
+code:
+  type: conditional
+  tile: null             # one global code per bin (base.yaml's 4x4 tile is for the pixel code)
+  light_bins: 1
+  speed_bins: 4          # one code per stride range: [0,2) [2,4) [4,6) [6,8]
+  append_code: true      # the shared decoder is told which code was used
+loss:
+  recon: 10.0
+sim:
+  J: 100
