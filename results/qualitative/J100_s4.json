@@ -22,44 +22,51 @@
    "fast_gt": 73
   },
   "single_1_det": {
-   "found": 19,
-   "fast_found": 19,
-   "false": 27,
-   "gt": 75,
-   "fast_gt": 73
-  },
-  "single_2_det": {
-   "found": 26,
-   "fast_found": 25,
-   "false": 23,
-   "gt": 75,
-   "fast_gt": 73
-  },
-  "single_8_det": {
-   "found": 17,
-   "fast_found": 17,
+   "found": 23,
+   "fast_found": 23,
    "false": 33,
    "gt": 75,
    "fast_gt": 73
   },
+  "single_2_det": {
+   "found": 29,
+   "fast_found": 28,
+   "false": 20,
+   "gt": 75,
+   "fast_gt": 73
+  },
+  "single_8_det": {
+   "found": 24,
+   "fast_found": 23,
+   "false": 36,
+   "gt": 75,
+   "fast_gt": 73
+  },
   "burst_det": {
-   "found": 27,
-   "fast_found": 26,
-   "false": 26,
+   "found": 25,
+   "fast_found": 24,
+   "false": 23,
    "gt": 75,
    "fast_gt": 73
   },
   "temporal_det": {
-   "found": 24,
-   "fast_found": 24,
-   "false": 19,
+   "found": 22,
+   "fast_found": 21,
+   "false": 22,
    "gt": 75,
    "fast_gt": 73
   },
-  "flutter_det": {
-   "found": 22,
-   "fast_found": 22,
-   "false": 27,
+  "cond_det": {
+   "found": 19,
+   "fast_found": 18,
+   "false": 26,
+   "gt": 75,
+   "fast_gt": 73
+  },
+  "blurcond_det": {
+   "found": 20,
+   "fast_found": 19,
+   "false": 34,
    "gt": 75,
    "fast_gt": 73
   }

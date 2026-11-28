@@ -22,44 +22,51 @@
    "fast_gt": 76
   },
   "single_1_det": {
-   "found": 36,
-   "fast_found": 36,
-   "false": 37,
+   "found": 37,
+   "fast_found": 37,
+   "false": 33,
    "gt": 77,
    "fast_gt": 76
   },
   "single_2_det": {
-   "found": 34,
-   "fast_found": 34,
-   "false": 19,
+   "found": 35,
+   "fast_found": 35,
+   "false": 28,
    "gt": 77,
    "fast_gt": 76
   },
   "single_8_det": {
-   "found": 17,
-   "fast_found": 17,
-   "false": 37,
+   "found": 18,
+   "fast_found": 18,
+   "false": 42,
    "gt": 77,
    "fast_gt": 76
   },
   "burst_det": {
-   "found": 33,
-   "fast_found": 33,
-   "false": 29,
+   "found": 34,
+   "fast_found": 34,
+   "false": 26,
    "gt": 77,
    "fast_gt": 76
   },
   "temporal_det": {
-   "found": 29,
-   "fast_found": 29,
+   "found": 26,
+   "fast_found": 26,
    "false": 25,
    "gt": 77,
    "fast_gt": 76
   },
-  "flutter_det": {
-   "found": 28,
-   "fast_found": 28,
-   "false": 42,
+  "cond_det": {
+   "found": 26,
+   "fast_found": 26,
+   "false": 29,
+   "gt": 77,
+   "fast_gt": 76
+  },
+  "blurcond_det": {
+   "found": 23,
+   "fast_found": 23,
+   "false": 30,
    "gt": 77,
    "fast_gt": 76
   }
