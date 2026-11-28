@@ -327,6 +327,25 @@ def test_detector_loss_gradient_reaches_images():
     assert len(labels) == 2 and labels[0]["boxes"].shape[-1] == 4
 
 
+def test_one_stage_detectors_give_loss_gradients_and_predictions():
+    from src.detector import FrozenDetector
+    targets = [{"boxes": torch.tensor([[10.0, 10.0, 50.0, 60.0]]), "labels": torch.tensor([1])},
+               {"boxes": torch.zeros(0, 4), "labels": torch.zeros(0, dtype=torch.int64)}]
+    for arch in ("retinanet_resnet50_fpn_v2", "fcos_resnet50_fpn"):
+        det = FrozenDetector(arch, pretrained=False, min_size=128, max_size=128, classes=[1, 3])
+        img = torch.rand(2, 3, 96, 96, requires_grad=True)
+        loss, parts = det.loss(img, targets)
+        assert torch.isfinite(loss) and len(parts) >= 2
+        loss.backward()
+        assert img.grad is not None and img.grad.abs().sum() > 0
+        assert all(p.grad is None for p in det.parameters())
+        assert not det.model.training
+        out = det.predict(img.detach())
+        assert len(out) == 2 and all(set(d) >= {"boxes", "labels", "scores"} for d in out)
+        with pytest.raises(ValueError):
+            det.loss(img, targets, weights=[torch.ones(1), torch.ones(0)])
+
+
 def test_split_is_balanced_disjoint_and_deterministic():
     from src.data import make_split
     seqs = [f"seq_{i}" for i in range(100)]

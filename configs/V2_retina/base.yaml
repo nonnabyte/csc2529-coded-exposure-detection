@@ -1,0 +1,6 @@
+# V2_retina: the faster-motion grid (V2_fast) with a frozen RetinaNet (one-stage, focal loss)
+# in place of the frozen Faster R-CNN v2. Checks whether the ranking of captures depends on
+# the detector architecture. Compare captures within V2_retina only.
+base: ../V2_fast/base.yaml
+detector:
+  arch: retinanet_resnet50_fpn_v2

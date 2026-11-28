@@ -1,0 +1,9 @@
+base: base.yaml
+name: J300_burst_det
+code:
+  type: burst
+  n: 8
+loss:
+  recon: 10.0
+sim:
+  J: 300

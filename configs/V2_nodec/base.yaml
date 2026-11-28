@@ -1,0 +1,9 @@
+# V2_nodec: no decoder network. The capture is demosaiced and passed through the camera ISP,
+# and the detector itself is fine-tuned to read it (PLAN_V2 item 5). Checks whether the
+# restore-then-detect design matters. The temporal code is still learned (through the
+# detection loss; the L1 term only acts on the code here).
+base: ../V2_fast/base.yaml
+decoder:
+  type: none
+detector:
+  trainable: true

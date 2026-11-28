@@ -1,4 +1,4 @@
-"""Frozen COCO-pretrained Faster R-CNN: differentiable task loss and pseudo-labels.
+"""Frozen COCO-pretrained detector (Faster R-CNN by default): differentiable task loss and pseudo-labels.
 
 torchvision's Faster R-CNN returns its training losses when called in train mode
 with targets. Parameters are frozen, and every normalization layer is kept in
@@ -20,6 +20,11 @@ ARCHS = {
                                 tvd.FasterRCNN_ResNet50_FPN_Weights),
     "fasterrcnn_resnet50_fpn_v2": (tvd.fasterrcnn_resnet50_fpn_v2,
                                    tvd.FasterRCNN_ResNet50_FPN_V2_Weights),
+    # one-stage detectors, for the detector-architecture check (configs/V2_retina, V2_fcos);
+    # same call convention and COCO category ids as Faster R-CNN
+    "retinanet_resnet50_fpn_v2": (tvd.retinanet_resnet50_fpn_v2,
+                                  tvd.RetinaNet_ResNet50_FPN_V2_Weights),
+    "fcos_resnet50_fpn": (tvd.fcos_resnet50_fpn, tvd.FCOS_ResNet50_FPN_Weights),
 }
 
 
@@ -52,7 +57,9 @@ class FrozenDetector(nn.Module):
         for m in self.model.modules():
             if isinstance(m, nn.modules.batchnorm._BatchNorm):
                 m.eval()
-        rh, stash, hook = self.model.roi_heads, {}, None
+        rh, stash, hook = getattr(self.model, "roi_heads", None), {}, None
+        if weights is not None and rh is None:
+            raise ValueError("per-object loss weights (loss.motion_weight) need a Faster R-CNN detector")
         if weights is not None:
             # keep what torchvision's RoI head samples and predicts, to redo its loss with weights
             select = rh.select_training_samples

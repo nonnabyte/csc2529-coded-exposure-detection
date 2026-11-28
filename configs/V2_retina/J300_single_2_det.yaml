@@ -1,0 +1,9 @@
+base: base.yaml
+name: J300_single_2_det
+code:
+  type: single
+  length: 2
+loss:
+  recon: 10.0
+sim:
+  J: 300
