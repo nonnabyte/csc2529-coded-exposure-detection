@@ -1,0 +1,6 @@
+# V2_fast_rs25: the faster-motion grid (V2_fast) with the sensor's read and row noise scaled
+# by 2.5 (shot noise unchanged). A burst pays read noise once per readout, so this sweep shows
+# how the burst / coded / single-exposure ranking depends on the sensor.
+base: ../V2_fast/base.yaml
+sim:
+  read_scale: 2.5
