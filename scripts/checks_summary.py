@@ -104,7 +104,7 @@ def main():
     plt.rcParams.update({"font.family": "Arial", "font.size": 23, "axes.spines.top": False, "axes.spines.right": False,
                          "axes.spines.left": False, "text.color": INK, "axes.labelcolor": INK, "xtick.color": MUTED})
     rows = [c for c in CHECKS if any(k[0] == c[0] for k in gap) and c[0] != "V2_fast_gauss"]   # that row: summary.md
-    fig, axes = plt.subplots(1, len(args.Js), figsize=(15, 5.5), sharey=True)
+    fig, axes = plt.subplots(1, len(args.Js), figsize=(15, 5.3), sharey=True)
     for ax, J in zip(np.atleast_1d(axes), args.Js):
         ax.axvspan(-0.015, 0.015, color="#e2e2e2", zorder=0)
         ax.axvline(0, color="#929292", lw=1.5, zorder=1)

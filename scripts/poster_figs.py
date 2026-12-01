@@ -51,7 +51,7 @@ def load_seeds(path):
 
 
 def fig_motion(data, path, Js=(100, 300), strides=(0, 2, 4, 8)):
-    fig, axes = plt.subplots(1, len(Js), figsize=(15, 6.0), sharey=True)
+    fig, axes = plt.subplots(1, len(Js), figsize=(15, 5.75), sharey=True)
     x = np.arange(len(strides))
     for ax, J in zip(axes, Js):
         for k in (1, 2, 4, 8):
@@ -136,8 +136,8 @@ def fig_crops(crops, picks, path, shape, figsize, fontsize=FS):
 
 def fig_captures(path):
     """The captures compared: when the shutter is open within one frame time (8 slots)."""
-    cols = [("Single exposure", "00111100", "1 readout, length tuned"),
-            ("Burst", "11111111", "8 readouts, 8x read noise"),
+    cols = [("Single exposure", "00111100", "1 readout, tuned length"),
+            ("Burst", "11111111", "8 readouts, more noise"),
             ("Random flutter", "10110100", "1 readout"),
             ("Learned code", "????????", "1 readout, trained"),
             ("Adaptive code", "????????", "one code per motion level")]
@@ -146,7 +146,7 @@ def fig_captures(path):
         x = c * 5.2
         ax.text(x + 2.0, 0.85, name, ha="center", va="bottom", fontsize=FS - 2, color=INK, fontweight="bold")
         draw_code(ax, x, 0, code, gap=0.72 if name == "Burst" else 0.9)
-        ax.text(x + 2.0, -0.2, note, ha="center", va="top", fontsize=FS - 6, color=MUTED)
+        ax.text(x + 2.0, -0.2, note, ha="center", va="top", fontsize=FS - 7, color=MUTED)
     ax.set_xlim(-0.5, 25.3)
     ax.set_ylim(-0.95, 1.6)
     ax.axis("off")
