@@ -50,7 +50,7 @@ def load_seeds(path):
 
 
 def fig_motion(data, path, Js=(100, 300), strides=(0, 2, 4, 8)):
-    fig, axes = plt.subplots(1, len(Js), figsize=(15, 7.4), sharey=True)
+    fig, axes = plt.subplots(1, len(Js), figsize=(15, 6.3), sharey=True)
     x = np.arange(len(strides))
     for ax, J in zip(axes, Js):
         for k in (1, 2, 4, 8):
@@ -65,10 +65,10 @@ def fig_motion(data, path, Js=(100, 300), strides=(0, 2, 4, 8)):
         ax.set_xticks(x, [f"{s:g}" for s in strides])
         ax.set_title(f"J = {J:g} photoelectrons per pixel", fontsize=FS + 2, loc="left", color=INK)
         ax.set_xlabel("Motion during the exposure (video frame intervals)")
-    axes[0].set_ylabel("Detection accuracy (test mAP@50)")
+    axes[0].set_ylabel("Test mAP@50")
     h, l = axes[0].get_legend_handles_labels()
     fig.legend(h, l, loc="lower center", ncol=2, fontsize=FS - 2, columnspacing=2.5, handlelength=2.6)
-    fig.tight_layout(rect=(0, 0.25, 1, 1))
+    fig.tight_layout(rect=(0, 0.28, 1, 1))
     fig.savefig(path, dpi=200)
     plt.close(fig)
 
@@ -168,7 +168,7 @@ def main():
               out / "fig_problem.png", (1, 2), (10.5, 3.7))
     fig_crops(crops, [(0, "Sharp reference"), (1, "Single, 1/8"), (3, "Single, full"),
                       (4, "Burst of 8"), (5, "Learned, fixed"), (6, "Learned, adaptive")],
-              out / "fig_examples.png", (2, 3), (10.5, 5.0))
+              out / "fig_examples.png", (1, 6), (15, 2.05))
     fig_captures(out / "fig_captures.png")
     print(f"wrote figures to {out}")
 
