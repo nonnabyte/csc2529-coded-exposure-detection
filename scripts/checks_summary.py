@@ -122,7 +122,7 @@ def main():
         ax.set_title(f"J = {J:g} photoelectrons per pixel", fontsize=23, loc="left")
     h, l = np.atleast_1d(axes)[0].get_legend_handles_labels()
     from matplotlib.patches import Patch
-    fig.legend(h + [Patch(fc="#e2e2e2")], l + ["Within seed noise"], loc="lower center", ncol=4, frameon=False,
+    fig.legend(h + [Patch(fc="#e2e2e2")], l + ["Seed spread (about 0.015)"], loc="lower center", ncol=4, frameon=False,
                fontsize=20, columnspacing=1.5, handletextpad=0.4)
     fig.text(0.5, 0.135, "Test mAP@50 minus the best single exposure (mean over motion levels)", ha="center", fontsize=21)
     fig.tight_layout(rect=(0, 0.18, 1, 1))
