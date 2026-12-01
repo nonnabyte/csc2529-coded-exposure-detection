@@ -101,28 +101,31 @@ def main():
                 L.append(f"| {c} | " + " | ".join(f"{x:.3f}" for x in m) + f" | {diff:+.3f} |")
     (out / "summary.md").write_text("\n".join(L) + "\n")
 
-    plt.rcParams.update({"font.family": "Arial", "font.size": 19, "axes.spines.top": False, "axes.spines.right": False,
+    plt.rcParams.update({"font.family": "Arial", "font.size": 23, "axes.spines.top": False, "axes.spines.right": False,
                          "axes.spines.left": False, "text.color": INK, "axes.labelcolor": INK, "xtick.color": MUTED})
     rows = [c for c in CHECKS if any(k[0] == c[0] for k in gap) and c[0] != "V2_fast_gauss"]   # that row: summary.md
-    fig, axes = plt.subplots(1, len(args.Js), figsize=(15, 4.7), sharey=True)
+    fig, axes = plt.subplots(1, len(args.Js), figsize=(15, 5.5), sharey=True)
     for ax, J in zip(np.atleast_1d(axes), args.Js):
-        ax.axvspan(-0.015, 0.015, color="#efefef", zorder=0)
+        ax.axvspan(-0.015, 0.015, color="#e2e2e2", zorder=0)
         ax.axvline(0, color="#929292", lw=1.5, zorder=1)
         for i, (root, _) in enumerate(rows):
             y = len(rows) - 1 - i
             ax.axhline(y, color=GRID, lw=1, zorder=0)
             for c, (lab, col, mk) in SHOW.items():
                 if (root, J, c) in gap:
-                    ax.plot(gap[root, J, c], y, mk, c=col, ms=13, mec="white", mew=1.5, zorder=3,
+                    ax.plot(gap[root, J, c], y, mk, c=col, ms=16, mec="white", mew=1.5, zorder=3,
                             label=lab if i == 0 else None)
         ax.set_yticks(range(len(rows)), [t.split(":")[0] if t.startswith("Reference") else t for _, t in rows][::-1])
         ax.tick_params(axis="y", length=0, labelcolor=INK)
-        ax.set_xlim(-0.115, 0.045)
-        ax.set_title(f"J = {J:g} photoelectrons per pixel", fontsize=21, loc="left")
-        ax.set_xlabel("mAP@50 minus the best single exposure")
+        ax.set_xlim(-0.095, 0.04)
+        ax.set_xticks([-0.08, -0.04, 0, 0.04])
+        ax.set_title(f"J = {J:g} photoelectrons per pixel", fontsize=23, loc="left")
     h, l = np.atleast_1d(axes)[0].get_legend_handles_labels()
-    fig.legend(h, l, loc="lower center", ncol=3, frameon=False, fontsize=18)
-    fig.tight_layout(rect=(0, 0.1, 1, 1))
+    from matplotlib.patches import Patch
+    fig.legend(h + [Patch(fc="#e2e2e2")], l + ["Within seed noise"], loc="lower center", ncol=4, frameon=False,
+               fontsize=20, columnspacing=1.5, handletextpad=0.4)
+    fig.text(0.5, 0.135, "Test mAP@50 minus the best single exposure (mean over motion levels)", ha="center", fontsize=21)
+    fig.tight_layout(rect=(0, 0.18, 1, 1))
     fig.savefig(out / "fig_checks.png", dpi=200)
     print(f"wrote {out}/summary.md and fig_checks.png")
 
