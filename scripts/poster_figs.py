@@ -138,7 +138,7 @@ def fig_captures(path):
     """The captures compared: when the shutter is open within one frame time (8 slots)."""
     cols = [("Single exposure", "00111100", "1 readout, tuned length"),
             ("Burst", "11111111", "8 readouts, more noise"),
-            ("Random flutter", "10110100", "1 readout"),
+            ("Random flutter", "10011001", "1 readout"),                # the pattern used in the runs
             ("Learned code", "????????", "1 readout, trained"),
             ("Adaptive code", "????????", "one code per motion level")]
     fig, ax = plt.subplots(figsize=(15, 2.25))
