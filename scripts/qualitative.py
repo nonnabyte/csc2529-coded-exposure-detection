@@ -11,6 +11,12 @@ object. Boxes: green = detection matching a ground-truth object (IoU >= 0.5, sam
 class), red = false detection, yellow dashed = missed ground truth. The first column
 is the sharp target (what a noise-free, blur-free camera would give the detector).
 Writes <out>/J<J>_s<stride>.png and .json (per-capture hits / misses on the shown frames).
+
+With --dump DIR it also saves, per shown frame i and capture c, the full-resolution images
+f<i>_<c>.png (after the decoder) and f<i>_<c>_raw.png (the same noisy capture without a
+decoder: bilinear demosaic + camera ISP), f<i>_target.png, and boxes.json with every
+detection (box, score, label, correct or not) and ground-truth box (found or not, blur in
+px), so figures can be composed from clean images (scripts/report_figs.py).
 """
 import argparse
 import json
@@ -27,6 +33,7 @@ from torchvision.ops import box_iou
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.argo import MIN_BOX, box_speeds                                      # noqa: E402
 from src.data import collate_targets                                          # noqa: E402
+from src.decoder import RawToneMap                                            # noqa: E402
 from src.evaluate import load_detector, load_run                              # noqa: E402
 from src.train import code_condition, make_batch, make_dataset, render       # noqa: E402
 
@@ -87,6 +94,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--n", type=int, default=3)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--dump", help="directory for full-resolution images and boxes.json")
     args = ap.parse_args()
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     runs = [Path(args.root) / f"J{args.J:g}_{c}" for c in args.captures]
@@ -97,7 +105,7 @@ def main():
     raw = collate_targets([ds[k] for k in idx])
     gts = [{k: v for k, v in t.items()} for t in raw[1]]
 
-    cols, stats = [], {}
+    cols, stats, raws = [], {}, {}
     for r in runs:
         cfg, camera, decoder, _ = load_run(r, dev)
         detector = load_detector(r, cfg, dev)
@@ -106,8 +114,11 @@ def main():
         sub, target, J, v, targets = make_batch(raw, cfg, dev, g, speed=args.stride)
         if not cols:                                       # sharp target first (same for every run)
             cols.append(("sharp target", target.cpu(), [{k: x.cpu() for k, x in p.items()} for p in detector.predict(target)]))
-        recon = render(camera, decoder, sub, J, "poisson", code_condition(cfg, v, targets)).clamp(0, 1)
+        y = camera(sub, J, noise="poisson", speed=code_condition(cfg, v, targets))   # as train.render, split in two
+        recon = camera.finish(decoder(y)).clamp(0, 1)
         name = r.name.split("_", 1)[1]
+        if args.dump:                                      # the same capture without a decoder
+            raws[name] = camera.finish(RawToneMap(getattr(camera, "n", 1))(y)).clamp(0, 1).cpu()
         cols.append((name, recon.cpu(), [{k: x.cpu() for k, x in p.items()} for p in detector.predict(recon)]))
         del camera, decoder, detector
 
@@ -146,6 +157,26 @@ def main():
     fig.savefig(stem.with_suffix(".png"), dpi=170)
     stem.with_suffix(".json").write_text(json.dumps({"frames": [list(ds.items[k]) for k in idx], "stats": stats}, indent=1) + "\n")
     print(stats)
+    if args.dump:
+        from torchvision.utils import save_image
+        dump = Path(args.dump)
+        dump.mkdir(parents=True, exist_ok=True)
+        meta = {"J": args.J, "stride": args.stride, "frames": []}
+        for i in range(n):
+            gt = gts[i]
+            entry = {"id": list(ds.items[idx[i]]), "captures": {},
+                     "gt": {"boxes": gt["boxes"].tolist(), "labels": gt["labels"].tolist(),
+                            "blur": (gt["speed"] * args.stride).tolist()}}
+            for name, imgs, preds in cols:
+                key = "target" if name == "sharp target" else name
+                save_image(imgs[i], dump / f"f{i}_{key}.png")
+                if key in raws:
+                    save_image(raws[key][i], dump / f"f{i}_{key}_raw.png")
+                boxes, hit, found = match(preds[i], gt)
+                entry["captures"][key] = {"boxes": boxes.tolist(), "hit": hit.tolist(), "found": found.tolist()}
+            meta["frames"].append(entry)
+        (dump / "boxes.json").write_text(json.dumps(meta) + "\n")
+        print(f"dumped {n} frames x {len(cols)} captures to {dump}")
 
 
 if __name__ == "__main__":
