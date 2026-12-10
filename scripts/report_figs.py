@@ -45,8 +45,8 @@ STRIDES = (0.0, 2.0, 4.0, 8.0)
 plt.rcdefaults()
 plt.rcParams.update({
     "font.family": "serif", "font.serif": ["Times New Roman", "Times", "STIXGeneral"], "mathtext.fontset": "stix",
-    "font.size": 8, "axes.titlesize": 8, "axes.labelsize": 8, "xtick.labelsize": 7, "ytick.labelsize": 7,
-    "legend.fontsize": 7, "axes.linewidth": 0.6, "axes.edgecolor": AXIS, "xtick.color": MUTED, "ytick.color": MUTED,
+    "font.size": 9, "axes.titlesize": 9, "axes.labelsize": 9, "xtick.labelsize": 8, "ytick.labelsize": 8,
+    "legend.fontsize": 8, "axes.linewidth": 0.6, "axes.edgecolor": AXIS, "xtick.color": MUTED, "ytick.color": MUTED,
     "xtick.major.width": 0.5, "ytick.major.width": 0.5, "xtick.major.size": 2.5, "ytick.major.size": 2.5,
     "axes.spines.top": False, "axes.spines.right": False, "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.5,
     "axes.axisbelow": True, "legend.frameon": False, "pdf.fonttype": 42, "savefig.pad_inches": 0.01})
@@ -76,7 +76,7 @@ def mean(d, root, J, cap, s):
 def fig_motion(d, path, Js=(10, 30, 100, 300)):
     """Per light level: the single exposures (thin grey, labelled by open fraction at the right),
     their upper envelope = the best single exposure (bold black), and the captures in colour."""
-    fig, axes = plt.subplots(1, len(Js), figsize=(PAGE, 1.9))
+    fig, axes = plt.subplots(1, len(Js), figsize=(PAGE, 2.05))
     x = np.arange(len(STRIDES))
     for ax, J in zip(axes, Js):
         singles = {k: [mean(d, "V2_fast", J, f"single_{k}_det", s) for s in STRIDES] for k in (1, 2, 4, 8)}
@@ -86,10 +86,10 @@ def fig_motion(d, path, Js=(10, 30, 100, 300)):
         span = max(max(v) for v in singles.values()) - min(min(v) for v in singles.values())
         ypos, last = {}, -1e9
         for yv, k in ends:
-            last = max(yv, last + 0.07 * span)
+            last = max(yv, last + 0.085 * span)
             ypos[k] = last
         for k in singles:
-            ax.text(x[-1] + 0.12, ypos[k], SINGLE[k], fontsize=6, color="#7a7a7a", va="center", ha="left")
+            ax.text(x[-1] + 0.14, ypos[k], SINGLE[k], fontsize=7, color="#6a6a6a", va="center", ha="left")
         env = np.max(np.array(list(singles.values())), axis=0)
         ax.plot(x, env, "-", c="#111111", lw=2.0, zorder=2, solid_capstyle="round")
         for c, (_, col, mk) in MAIN.items():
@@ -99,9 +99,8 @@ def fig_motion(d, path, Js=(10, 30, 100, 300)):
             ax.errorbar(x, m, yerr=sd, c=col, lw=1.2, marker=mk, ms=4, mec="white", mew=0.5, capsize=1.8,
                         elinewidth=0.8, zorder=3)
         ax.set_xticks(x, [f"{s:g}" for s in STRIDES])
-        ax.set_xlim(-0.25, 3.75)
+        ax.set_xlim(-0.25, 3.95)
         ax.set_title(f"$J={J}$", pad=3)
-        ax.set_xlabel("Motion $s$ (frame intervals)", labelpad=1.5)
         ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
         ax.margins(y=0.09)
         ax.grid(axis="x", visible=False)
@@ -109,8 +108,9 @@ def fig_motion(d, path, Js=(10, 30, 100, 300)):
     handles = [Line2D([], [], c="#111111", lw=2.0, label="Best single exposure"),
                Line2D([], [], c="#b9b9b9", lw=0.8, label="Single exposures (open fraction)")]
     handles += [Line2D([], [], c=col, lw=1.2, marker=mk, ms=4, mec="white", mew=0.5, label=lab) for lab, col, mk in MAIN.values()]
-    fig.legend(handles=handles, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.24), columnspacing=1.6, handlelength=1.8)
-    fig.subplots_adjust(wspace=0.36)
+    fig.legend(handles=handles, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.3), columnspacing=1.2, handlelength=1.6)
+    fig.supxlabel("Motion during the exposure, $s$ (frame intervals)", y=-0.06, fontsize=9)
+    fig.subplots_adjust(wspace=0.4)
     save(fig, path)
 
 
@@ -137,7 +137,7 @@ def parse_bins(md, capture="temporal_det"):
 
 def fig_bins(md, path, Js=(3, 10, 30, 100, 300, 3000), stride=4.0):
     b = parse_bins(md)
-    fig, ax = plt.subplots(figsize=(COL, 1.75))
+    fig, ax = plt.subplots(figsize=(COL, 1.95))
     x = np.arange(len(Js))
     ax.axhline(0, c=AXIS, lw=0.8, zorder=1)
     for off, name, col, mk, lab in ((-0.12, "static", "#3d3d3d", "o", "Static objects (blur $<1$ px)"),
@@ -164,7 +164,7 @@ def draw_code(ax, x, y, code, w=1.0, h=1.0, gap=0.88, q=6):
 
 def fig_codes(path_json, path, Js=(10, 30, 100, 300)):
     codes = json.load(open(path_json))
-    fig, ax = plt.subplots(figsize=(COL, 1.5))
+    fig, ax = plt.subplots(figsize=(COL, 1.75))
     xs = [0, 10.5, 19.5, 28.5, 37.5]
     for r, J in enumerate(Js):
         y = -r * 1.55
@@ -175,8 +175,8 @@ def fig_codes(path_json, path, Js=(10, 30, 100, 300)):
         ax.text(x0 + 4, 1.5, t, ha="center", va="bottom")
     ax.plot([xs[1], xs[4] + 8], [3.1, 3.1], c=AXIS, lw=0.5)
     ax.text((xs[1] + xs[4] + 8) / 2, 3.3, "Adaptive, by motion $s$", ha="center", va="bottom")
-    ax.set_xlim(-7.5, 46)
-    ax.set_ylim(-4.9, 4.6)
+    ax.set_xlim(-8.5, 45.8)
+    ax.set_ylim(-4.9, 4.9)
     ax.axis("off")
     save(fig, path)
 
@@ -225,26 +225,27 @@ def gaps(d, Js):
 def fig_checks(d, path, Js=(100, 300)):
     g = gaps(d, Js)
     rows = [c for c in CHECKS if any(k[0] == c[0] for k in g)]
-    fig, axes = plt.subplots(1, len(Js), figsize=(PAGE, 0.2 * len(rows) + 0.55), sharey=True)
+    fig, axes = plt.subplots(1, len(Js), figsize=(PAGE, 0.225 * len(rows) + 0.55), sharey=True)
     for ax, J in zip(axes, Js):
         ax.axvspan(-0.015, 0.015, color="#e6e6e6", zorder=0, lw=0)
         ax.axvline(0, color="#7a7a7a", lw=0.7, zorder=1)
         for i, (root, _) in enumerate(rows):
             for c, (_, col, mk) in MAIN.items():
                 if (root, J, c) in g:
-                    ax.plot(g[root, J, c], len(rows) - 1 - i, mk, c=col, ms=5.5, mec="white", mew=0.5, zorder=3)
+                    ax.plot(g[root, J, c], len(rows) - 1 - i, mk, c=col, ms=6.5, mec="white", mew=0.6, zorder=3)
         ax.set_yticks(range(len(rows)), [t for _, t in rows][::-1])
-        ax.tick_params(axis="y", length=0, labelcolor=INK, labelsize=8)
+        ax.tick_params(axis="y", length=0, labelcolor=INK, labelsize=9)
         ax.grid(axis="x", visible=False)
-        lo = min(-0.095, min(v for k, v in g.items() if k[1] == J) - 0.01)
-        ax.set_xlim(lo, 0.04)
+        lo = min(-0.085, min(v for k, v in g.items()) - 0.008)
+        ax.set_xlim(lo, 0.03)
+        ax.set_xticks([-0.08, -0.06, -0.04, -0.02, 0, 0.02])
         ax.set_ylim(-0.6, len(rows) - 0.4)
         ax.set_title(f"$J={J}$", pad=3)
         ax.set_xlabel("mAP@50 $-$ best single exposure", labelpad=1.5)
         ax.spines["left"].set_visible(False)
     handles = [Line2D([], [], ls="none", c=col, marker=mk, ms=4.5, mec="white", mew=0.5, label=lab) for lab, col, mk in MAIN.values()]
     handles.append(Patch(fc="#e6e6e6", label="Seed spread ($\\pm 0.015$)"))
-    fig.legend(handles=handles, loc="lower center", ncol=4, bbox_to_anchor=(0.6, -0.2), columnspacing=1.5, handletextpad=0.3)
+    fig.legend(handles=handles, loc="lower center", ncol=4, bbox_to_anchor=(0.58, -0.17), columnspacing=1.5, handletextpad=0.3)
     fig.subplots_adjust(wspace=0.08)
     save(fig, path)
     return g, rows

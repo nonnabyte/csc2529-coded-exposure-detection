@@ -28,7 +28,7 @@ PAGE = 6.9
 INK, MUTED, NAVY, BLUE, LIGHT = "#191919", "#555555", "#0e3d7e", "#2f6db5", "#eaf1fa"
 OK, BAD, MISS = "#22c55e", "#ef4444", "#facc15"
 plt.rcParams.update({"font.family": "serif", "font.serif": ["Times New Roman", "Times", "STIXGeneral"],
-                     "mathtext.fontset": "stix", "font.size": 8, "pdf.fonttype": 42, "savefig.pad_inches": 0.01})
+                     "mathtext.fontset": "stix", "font.size": 9, "pdf.fonttype": 42, "savefig.pad_inches": 0.01})
 
 
 def canvas(w, h):
@@ -111,10 +111,10 @@ def fig_teaser(d, codes, path, frame=1, crop=(0, 110, 784, 600)):
             ("single_8_det", "Long exposure", "11111111", "clean, but blurred"),
             ("single_2_det", "Best single exposure", "00011000", "the bar to beat"),
             ("temporal_det", "Learned code", codes["V2_fast/J100_temporal_det"][0], "becomes a single exposure")]
-    gap, left = 0.07, 0.6
+    gap, left = 0.07, 0.66
     w = (PAGE - left - gap * (len(cols) - 1)) / len(cols)
     ih = w * (crop[3] - crop[1]) / (crop[2] - crop[0])
-    head = 0.5
+    head = 0.54
     H = 2 * ih + 0.05 + head + 0.02
     fig, ax = canvas(PAGE, H)
     y_dec, y_raw = 0.02, 0.02 + ih + 0.05
@@ -125,7 +125,7 @@ def fig_teaser(d, codes, path, frame=1, crop=(0, 110, 784, 600)):
     for c, (cap, title, code, note) in enumerate(cols):
         x = left + c * (w + gap)
         ax.text(x + w / 2, H - 0.01, title, ha="center", va="top", fontweight="bold")
-        ax.text(x + w / 2, H - 0.155, note, ha="center", va="top", fontsize=7, color=MUTED, fontstyle="italic")
+        ax.text(x + w / 2, H - 0.165, note, ha="center", va="top", fontsize=8, color=MUTED, fontstyle="italic")
         gw = 1.0
         glyph(ax, x + (w - gw) / 2, top + 0.06, code, gw)
         put(ax, d.image(frame, cap + "_raw"), x, y_raw, w, crop)
@@ -136,28 +136,28 @@ def fig_teaser(d, codes, path, frame=1, crop=(0, 110, 784, 600)):
 
 
 # ------------------------------------------------------------------ pipeline
-def block(ax, x, y, w, h, title, lines, learned=False, fs=7):
+def block(ax, x, y, w, h, title, lines, learned=False, fs=7.6):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=0.045", fc=BLUE if learned else LIGHT,
                                 ec=NAVY, lw=0.7, zorder=3))
     col = "white" if learned else INK
-    ax.text(x + w / 2, y + h - 0.07, title, ha="center", va="top", fontweight="bold", color=col, zorder=4, fontsize=7.5)
-    ax.text(x + w / 2, y + h - 0.24, lines, ha="center", va="top", color=col, fontsize=fs, linespacing=1.1, zorder=4)
+    ax.text(x + w / 2, y + h - 0.07, title, ha="center", va="top", fontweight="bold", color=col, zorder=4, fontsize=8.2)
+    ax.text(x + w / 2, y + h - 0.26, lines, ha="center", va="top", color=col, fontsize=fs, linespacing=1.1, zorder=4)
 
 
 def fig_pipeline(d, codes, path, frame=1, cap="temporal_det"):
-    H = 2.12
+    H = 2.3
     fig, ax = canvas(PAGE, H)
     crop = (0, 110, 784, 600)
     tw, g = 0.86, 0.18                                       # thumbnail width, gap between stages
     th = tw * (crop[3] - crop[1]) / (crop[2] - crop[0])
-    ym = 1.47                                              # centre line of the main row
-    yt, bh = ym - th / 2, 0.66
+    ym = 1.62                                              # centre line of the main row
+    yt, bh = ym - th / 2, 0.74
     red = "#b42318"
     # (1) video sub-frames: a stack of the sharp frame
     x1 = 0.03
     for k in (2, 1, 0):
         put(ax, d.image(frame, "target"), x1 + 0.045 * k, yt + 0.045 * k, tw - 0.09, crop)
-    ax.text(x1 + tw / 2, yt - 0.04, "video sub-frames $x_t$", ha="center", va="top", fontsize=7)
+    ax.text(x1 + tw / 2, yt - 0.04, "video sub-frames $x_t$", ha="center", va="top", fontsize=8)
     # (2) shutter code
     x2, bw = x1 + tw + g, 0.88
     block(ax, x2, ym - bh / 2, bw, bh, "Shutter code $c$", "", learned=True)
@@ -169,33 +169,33 @@ def fig_pipeline(d, codes, path, frame=1, cap="temporal_det"):
     # (4) raw capture
     x4 = x3 + sw + g
     put(ax, d.image(frame, cap + "_raw"), x4, yt, tw, crop)
-    ax.text(x4 + tw / 2, yt - 0.04, "raw capture $y$", ha="center", va="top", fontsize=7)
+    ax.text(x4 + tw / 2, yt - 0.04, "raw capture $y$", ha="center", va="top", fontsize=8)
     # (5) decoder: encoder-decoder shape
     x5, dw = x4 + tw + g, 0.68
     ax.add_patch(Polygon([(x5, ym + bh / 2), (x5 + dw / 2, ym + 0.13), (x5 + dw, ym + bh / 2), (x5 + dw, ym - bh / 2),
                           (x5 + dw / 2, ym - 0.13), (x5, ym - bh / 2)], closed=True, fc=BLUE, ec=NAVY, lw=0.7, zorder=3,
                          joinstyle="round"))
     ax.text(x5 + dw / 2, ym, "Decoder $D_\\theta$", ha="center", va="center", color="white", fontweight="bold", zorder=4,
-            fontsize=7.5, bbox=dict(fc=BLUE, ec="none", pad=0.6))
-    ax.text(x5 + dw / 2, ym - bh / 2 - 0.04, "U-Net", ha="center", va="top", fontsize=7)
+            fontsize=7.6, bbox=dict(fc=BLUE, ec="none", pad=0.6))
+    ax.text(x5 + dw / 2, ym - bh / 2 - 0.04, "U-Net", ha="center", va="top", fontsize=8)
     # (6) decoded image
     x6 = x5 + dw + g
     put(ax, d.image(frame, cap), x6, yt, tw, crop)
-    ax.text(x6 + tw / 2, yt - 0.04, "decoded $D_\\theta(y)$", ha="center", va="top", fontsize=7)
+    ax.text(x6 + tw / 2, yt - 0.04, "decoded $D_\\theta(y)$", ha="center", va="top", fontsize=8)
     # (7) detector
     x7 = x6 + tw + g
     fw = PAGE - x7 - 0.03
-    block(ax, x7, ym - bh / 2, fw, bh, "Detector $F$", "Faster R-CNN\n(frozen)", fs=6.8)
+    block(ax, x7, ym - bh / 2, fw, bh, "Detector $F$", "Faster\nR-CNN\n(frozen)", fs=7.6)
     for a, b in ((x1 + tw, x2), (x2 + bw, x3), (x3 + sw, x4), (x4 + tw, x5), (x5 + dw, x6), (x6 + tw, x7)):
         arrow(ax, (a + 0.025, ym), (b - 0.015, ym))
     # loss, its two targets, and the gradient path
-    yl = 0.72
+    yl = 0.8
     xm7 = x7 + fw / 2
-    lw_ = 1.62
+    lw_ = 1.86
     ax.add_patch(FancyBboxPatch((PAGE - 0.03 - lw_, yl - 0.13), lw_, 0.26, boxstyle="round,pad=0,rounding_size=0.04", fc="white",
                                 ec=red, lw=0.7, zorder=6))
     ax.text(PAGE - 0.03 - lw_ / 2, yl, r"$\mathcal{L}=\mathcal{L}_{\rm det}(F(D_\theta(y)),b)+\lambda\Vert D_\theta(y)-x^\star\Vert_1$",
-            ha="center", va="center", color=red, fontsize=6.6, zorder=7)
+            ha="center", va="center", color=red, fontsize=7.4, zorder=7)
     arrow(ax, (xm7, ym - bh / 2 - 0.01), (xm7, yl + 0.14), color=red)
     arrow(ax, (x6 + tw / 2, yt - 0.17), (PAGE - 0.03 - lw_ + 0.12, yl + 0.14), color=red, rad=0.0)
     xl = PAGE - 0.03 - lw_
@@ -203,10 +203,10 @@ def fig_pipeline(d, codes, path, frame=1, cap="temporal_det"):
     arrow(ax, (x2 + bw / 2, yl), (x2 + bw / 2, ym - bh / 2 - 0.01), color=red, ls=(0, (3, 2)))
     arrow(ax, (x5 + dw / 2, yl), (x5 + dw / 2, ym - bh / 2 - 0.2), color=red, ls=(0, (3, 2)))
     ax.text((x2 + bw / 2 + x5 + dw / 2) / 2, yl - 0.04, "gradients train the code and the decoder (blue)", ha="center", va="top",
-            color=red, fontsize=7, fontstyle="italic")
+            color=red, fontsize=8, fontstyle="italic")
     ax.text(0.02, H - 0.01, "(a) Simulator and training loop", ha="left", va="top", fontweight="bold")
     # (b) captures compared
-    ax.plot([0.02, PAGE - 0.02], [0.43, 0.43], c="#c8c8c8", lw=0.5)
+    ax.plot([0.02, PAGE - 0.02], [0.47, 0.47], c="#c8c8c8", lw=0.5)
     ax.text(0.02, 0.2, "(b) Captures\ncompared", ha="left", va="center", fontweight="bold", linespacing=1.05)
     caps = [("Single exposure", "00111100", False), ("Burst (8 readouts)", "11111111", True),
             ("Random flutter", "10011001", False), ("Learned code", "????????", False),
@@ -215,7 +215,7 @@ def fig_pipeline(d, codes, path, frame=1, cap="temporal_det"):
     step = (PAGE - x0 - gw - 0.03) / 4
     for i, (name, code, burst) in enumerate(caps):
         xc = x0 + i * step
-        ax.text(xc + gw / 2, 0.215, name, ha="center", va="bottom", fontsize=7.5)
+        ax.text(xc + gw / 2, 0.22, name, ha="center", va="bottom", fontsize=8.5)
         glyph(ax, xc, 0.05, code, gw, h=0.125, burst=burst)
     save(fig, path)
 
@@ -223,13 +223,13 @@ def fig_pipeline(d, codes, path, frame=1, cap="temporal_det"):
 # ------------------------------------------------------------------ qualitative grid
 def fig_qual(d, path, rows=((1, (0, 110, 784, 600)), (2, (330, 170, 960, 564)), (5, (0, 0, 800, 500)))):
     cols = [("target", "Sharp reference"), ("single_1_det", "Single, 1/8"), ("single_8_det", "Single, 8/8"),
-            ("burst_det", "Burst of 8"), ("temporal_det", "Learned (fixed)"), ("cond_det", "Learned (adaptive)")]
+            ("burst_det", "Burst of 8"), ("temporal_det", "Learned, fixed"), ("cond_det", "Learned, adaptive")]
     gap = 0.045
     w = (PAGE - gap * (len(cols) - 1)) / len(cols)
     hs = [w * (c[3] - c[1]) / (c[2] - c[0]) for _, c in rows]
-    H = sum(hs) + gap * (len(rows) - 1) + 0.17
+    H = sum(hs) + gap * (len(rows) - 1) + 0.19
     fig, ax = canvas(PAGE, H)
-    y = H - 0.17
+    y = H - 0.19
     for (frame, crop), h in zip(rows, hs):
         y -= h
         for c, (cap, _) in enumerate(cols):
@@ -238,7 +238,7 @@ def fig_qual(d, path, rows=((1, (0, 110, 784, 600)), (2, (330, 170, 960, 564)), 
             det, gt = d.boxes(frame, cap)
             draw_boxes(ax, det, gt, x, y, w, (960, 600), crop, lw=0.55)
             n = sum(det["found"])
-            ax.text(x + w - 0.03, y + 0.03, f"{n}/{len(gt['boxes'])} found", ha="right", va="bottom", fontsize=6, color="white",
+            ax.text(x + w - 0.03, y + 0.03, f"{n}/{len(gt['boxes'])} found", ha="right", va="bottom", fontsize=7, color="white",
                     zorder=7, bbox=dict(fc="black", ec="none", alpha=0.55, boxstyle="round,pad=0.15"))
         y -= gap
     for c, (_, title) in enumerate(cols):
