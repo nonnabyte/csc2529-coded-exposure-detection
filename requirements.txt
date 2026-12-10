@@ -9,3 +9,4 @@ matplotlib
 tqdm
 pycocotools
 torchmetrics==1.9.0
+pillow

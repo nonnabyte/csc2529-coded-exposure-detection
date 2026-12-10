@@ -1,65 +1,145 @@
 # Learning Exposure Codes for Object Detection on Vehicle Cameras
 
-CSC2529 Computational Imaging (UofT, Fall 2026) final project.
+CSC2529 Computational Imaging (University of Toronto, Fall 2026) final project.
 
-A camera's shutter flickers on/off within each frame in a binary code that is
-learned end-to-end for object detection in low light with motion. A simulated
-coded capture feeds a U-Net decoder, whose reconstruction is scored by a frozen
-COCO Faster R-CNN. We compare temporal (global) vs spatio-temporal (per-pixel,
-tiled) codes, codes trained for detection vs for image quality, and fixed
-captures (short, long, tuned single exposure, burst, random flutter).
+**Question.** At night a vehicle camera must trade motion blur against noise. Can a shutter
+code learned end to end for an object detector beat a well-chosen single exposure or a burst?
+
+**Answer.** No. In a differentiable simulator with calibrated low-light sensor noise, learned
+codes (fixed or motion-adaptive) at best tie the best single exposure, and training turns them
+into plain exposures that shorten with motion. See `results/` and the report.
+
+```
+driving video -> 8 time slots -> shutter code -> sensor noise -> U-Net decoder -> Faster R-CNN
+                                      ^                               ^               |
+                                      +---------- gradient of the detection loss -----+
+```
 
 ## Layout
 
-    src/codes.py      learnable temporal / per-pixel codes (STE), fixed baselines
-    src/capture.py    forward model: y = Poisson(L * sum_t c_t x_t) + N(0, sigma_r^2); burst camera
-    src/decoder.py    U-Net
-    src/detector.py   frozen Faster R-CNN: differentiable loss, pseudo-labels
-    src/data.py       Need for Speed 240 fps: pan (uniform lateral motion) and real-motion clips
-    src/train.py      training loop, checkpoint/resume, CSV logs, val PSNR + mAP@50
-    src/evaluate.py   light x speed grid on the test split: mAP@50 (by size), PSNR, SSIM
-    configs/          base.yaml + one file per run
-    tests/            CPU tests (shapes, STE gradients, noise statistics, motion, overfitting)
-    slurm/            cluster setup and job scripts
+| Path | Contents |
+|---|---|
+| `src/capture_v2.py`, `src/sensor.py`, `src/isp.py` | Simulator: slots, coded capture, burst, ELD sensor noise (Sony A7S II), unprocessing and camera pipeline |
+| `src/codes.py` | Shutter codes: single exposures, random flutter, learned (straight-through), per-pixel tile, motion-adaptive |
+| `src/decoder.py`, `src/detector.py` | U-Net decoder; frozen or fine-tuned detector (Faster R-CNN, RetinaNet, FCOS) with weighted loss |
+| `src/argo.py`, `src/data.py`, `src/interp.py` | Argoverse-HD clips and labels; RIFE frame interpolation |
+| `src/train.py`, `src/evaluate.py` | Training and evaluation of one model |
+| `src/metrics.py` | mAP@50 with per-blur bins and video-level bootstrap |
+| `src/analyze.py`, `src/analyze_motion.py` | Tables and plots from evaluated runs |
+| `scripts/` | Data preparation, checks, robustness summary, qualitative renders, report and poster figures |
+| `configs/` | One folder per experiment grid (see below); each config inherits from a `base.yaml` |
+| `slurm/` | Job scripts used on the department cluster |
+| `tests/` | Unit tests of the whole pipeline |
+| `results/` | Committed tables, CSVs and figures behind every number in the report |
 
-## Forward model
+## Install
 
-Each captured frame spans `M` time slots with sharp sub-frames `x_t` (linear
-intensity). A code `c_t(p) in {0,1}` opens or closes pixel `p` in slot `t`:
+Tested with Python 3.11, PyTorch 2.11 and torchvision 0.26 (CUDA 12.8) on Linux with a 24 GB GPU.
 
-    y(p) = Poisson( L * sum_t c_t(p) x_t(p) ) + N(0, sigma_r^2)
+```bash
+python -m venv env && source env/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements.txt
 
-`L` is electrons per slot for a white pixel. Training uses the reparameterized
-Gaussian approximation `rate + sqrt(rate) * eps`; evaluation uses true Poisson
-noise. `y` is divided by its expected white level before the decoder. Burst
-capture takes `N` readouts of `M/N` slots, so read noise is paid `N` times.
+# frame interpolation (RIFE v4.25): clone and put the v4.25 weights in its train_log/
+git clone https://github.com/hzwer/Practical-RIFE.git
+export RIFE_DIR=$PWD/Practical-RIFE
 
-## Cluster (UofT DCS)
+export DATA=$PWD/data RUNS=$PWD/runs        # where data and trained models live
+```
 
-Everything for this project lives under `/w/20261/mnonna/csc2529/`:
-
-    env.sh   code/   env/   cache/   data/   repos/   runs/   logs/
-
-    # once, on comps0 (downloads env, detector weights, NFS ~49 GB)
-    bash slurm/setup_env.sh
-    # Week-1 gate: tests + overfit one batch with the detection loss
-    sbatch slurm/test_gpu.sbatch
-    # a training run (resumes and requeues itself)
-    sbatch -J temporal_det slurm/train.sbatch configs/temporal_det.yaml
-    # every run in the proposal table + the eval grid once they finish
-    bash slurm/submit_pan.sh 0
-
-Locally: `python -m pytest -q tests` (CPU, no downloads).
+Detector weights are downloaded by torchvision on first use (set `TORCH_HOME` to choose where).
 
 ## Data
 
-Need for Speed (Kiani Galoogahi et al., ICCV 2017), 240 fps. The official host
-is unreachable, so `setup_env.sh` pulls a Hugging Face mirror with the same
-layout. Sequences are split by name, frozen in `configs/nfs_split.json`
-(80 train / 10 val / 10 test; `python -m src.data $DATA/nfs` regenerates it).
-Boxes are pseudo-labels from the frozen detector on the sharp middle frame.
+Argoverse-HD (Li et al., ECCV 2020), from its Kaggle archive:
 
-## Credits
+```bash
+python scripts/argo_prepare.py /path/to/archive.zip $DATA/argoverse_hd_960
+```
 
-STE binarization and U-Net design follow L-SVPE (Nguyen, Martel, Wetzstein,
-ICCP 2022; github.com/computational-imaging/lsvpe).
+This writes 960 x 600 frames, annotations with track ids, and the video split used here
+(57 train, 7 validation, 23 test videos).
+
+## Check the installation
+
+```bash
+pytest -q                 # unit tests: noise statistics, light normalisation, codes, losses, metrics
+python -m src.train --config configs/V2_fast/J100_temporal_det.yaml --overfit --set train.steps=200
+```
+
+## Train and evaluate one model
+
+```bash
+# learned 8-slot code at J = 100 photoelectrons per pixel, motion up to 8 frame intervals
+python -m src.train --config configs/V2_fast/J100_temporal_det.yaml --run_dir $RUNS/V2_fast/J100_temporal_det
+python -m src.evaluate --runs $RUNS/V2_fast/J100_temporal_det --speeds 0 2 4 8 --n_images 100000 \
+    --out $RUNS/V2_fast/J100_temporal_det/eval.csv
+```
+
+One model takes about 9 hours on an RTX 4090 (40,000 steps). Any config value can be overridden
+with `--set key=value`, for example `--set seed=1 code.seed=1`.
+
+## Experiment grids
+
+Each folder of `configs/` is one grid; every file in it is one model.
+
+| Configs | What it is | Report |
+|---|---|---|
+| `V2_rw` (+ `V2`, `V2_seed`) | Main grid: J = 3 to 3000, motion up to 4 | Table 1, Fig. 4 |
+| `V2_mw4`, `V2_mw16` | Detection loss weighted toward moving objects | Table 2 |
+| `V2_fast` | Fast grid: J = 10 to 300, motion up to 8; adaptive codes, bursts | Figs. 1, 3, 5, 7 |
+| `V2_ft`, `V2_retina`, `V2_nodec`, `V2_bigunet`, `V2_m16` | Fine-tuned detector, RetinaNet, no decoder, wider decoder, 16 slots | Fig. 6 |
+| `V2_fast_rs04`, `V2_fast_rs25`, `V2_fast_rs50` | Read and row noise x 0.4, x 2.5, x 5 | Fig. 6 |
+
+On a Slurm cluster a whole grid is submitted with (edit the paths at the top of `slurm/*.sh` first):
+
+```bash
+EVAL_ARGS="--speeds 0 2 4 8 --n_images 100000" bash slurm/submit_grid.sh V2_fast 0 configs/V2_fast/J*.yaml
+```
+
+The arguments are the run folder under `$RUNS`, the seed, and the configs. Each training job is
+followed by its evaluation job.
+
+`$RUNS/V2_main` used below is a folder of links that joins the detection-trained runs of `V2_rw`
+with the image-quality-trained runs of `V2` (`slurm/link_rw.sh` builds it).
+
+## Reproduce the tables and figures
+
+From evaluated runs:
+
+```bash
+python -m src.analyze --v2 --roots $RUNS/V2_main $RUNS/V2_seed1 $RUNS/V2_seed2 --out results/settingV2
+python -m src.analyze_motion --root $RUNS/V2_main --out results/settingV2_motion
+python -m src.analyze --v2 --roots $RUNS/V2_fast $RUNS/V2_fast_seed1 $RUNS/V2_fast_seed2 --out results/settingV2_fast
+python scripts/checks_summary.py          # results/settingV2_checks/summary.md from eval_all.csv
+python scripts/qualitative.py --root $RUNS/V2_fast --J 100 --stride 8 --n 6 --out results/qualitative \
+    --dump results/qualitative_dump/J100_s8 \
+    --captures single_1_det single_2_det single_8_det burst_det temporal_det cond_det
+```
+
+From the committed result files alone (no GPU or trained models needed, except that the image
+figures need the render dump of the last command above):
+
+```bash
+python scripts/report_figs.py   --out ../report/figures    # Figs. 3-6
+python scripts/report_images.py --out ../report/figures    # Figs. 1, 2, 7
+```
+
+| Report item | Source |
+|---|---|
+| Table 1 (main grid) | `results/settingV2/summary.md` |
+| Table 2, Fig. 4 (object motion, reweighting) | `results/settingV2_motion/`, `results/settingV2_mw4_motion/`, `results/settingV2_mw16_motion/` |
+| Fig. 3 (fast grid), Fig. 6 (robustness) | `results/settingV2_checks/eval_all.csv`, `summary.md` |
+| Fig. 5 (learned patterns) | `results/settingV2_fast/adaptive_codes.json` |
+| Real-night check | `results/v2_night/main/real_night.csv` (`scripts/real_night_eval.py`) |
+| Simulator checks | `results/v2_checks/`, `results/v2_nfs/` |
+
+## Notes
+
+- Training uses a Gaussian approximation of shot noise (Poisson sampling has no gradient);
+  evaluation uses exact Poisson noise. `--noise gaussian` in `src.evaluate` measures the difference.
+- Evaluation noise is seeded per cell, but CUDA random draws differ between GPU models, so
+  numbers reproduce exactly only on the same GPU type.
+- `configs/A`, `configs/pilot` and `results/pilot_nfs`, `results/settingA` belong to an earlier
+  pilot (still images moved sideways) and are kept for reference only.
