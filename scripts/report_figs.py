@@ -90,6 +90,7 @@ def fig_motion(d, path, Js=(10, 30, 100, 300)):
         ax.set_title(f"$J={J}$", pad=3)
         ax.set_xlabel("Motion $s$ (frame intervals)", labelpad=1.5)
         ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
+        ax.margins(y=0.09)
     axes[0].set_ylabel("Test mAP@50")
     handles = [Line2D([], [], c=GRAYS[k], lw=1.1, marker="o", ms=2.2, label=f"Single, {SINGLE[k]}") for k in (1, 2, 4, 8)]
     handles += [Line2D([], [], c=col, lw=1.3, marker=mk, ms=4, mec="white", mew=0.5, label=lab) for lab, col, mk in MAIN.values()]
@@ -183,7 +184,7 @@ def fig_captures(path):
 
 # ---------------------------------------------------------------- robustness checks
 CHECKS = [("V2_fast", "Reference (3 seeds)"), ("V2_ft", "Fine-tuned detector"), ("V2_retina", "RetinaNet detector"),
-          ("V2_nodec", "No decoder, fine-tuned det."), ("V2_bigunet", "Decoder $2\\times$ wider"),
+          ("V2_nodec", "No decoder (fine-tuned detector)"), ("V2_bigunet", "Decoder twice as wide"),
           ("V2_m16", "16 shutter slots"), ("V2_fast_rs04", "Read noise $\\times 0.4$"),
           ("V2_fast_rs25", "Read noise $\\times 2.5$"), ("V2_fast_rs50", "Read noise $\\times 5$")]
 
