@@ -101,8 +101,9 @@ EVAL_ARGS="--speeds 0 2 4 8 --n_images 100000" bash slurm/submit_grid.sh V2_fast
 The arguments are the run folder under `$RUNS`, the seed, and the configs. Each training job is
 followed by its evaluation job.
 
-`$RUNS/V2_main` used below is a folder of links that joins the detection-trained runs of `V2_rw`
-with the image-quality-trained runs of `V2` (`slurm/link_rw.sh` builds it).
+`$RUNS/V2_main` used below is a folder of symbolic links, made by hand with `ln -s`, that joins the
+detection-trained runs of `V2_rw` with the image-quality-trained and burst runs of `V2`, so the
+analysis sees the main grid as one folder.
 
 ## Reproduce the tables and figures
 
