@@ -131,8 +131,8 @@ python scripts/qualitative.py --root $RUNS/V2_fast --J 100 --stride 8 --n 6 --ou
     --captures single_1_det single_2_det single_8_det burst_det temporal_det cond_det
 ```
 
-From the committed result files alone (no GPU or trained models needed, except that the image
-figures need the render dump of the last command above):
+From the committed result files alone (no GPU, data or trained models needed; the image figures
+use the renders kept in `results/qualitative_renders/`):
 
 ```bash
 python scripts/report_figs.py   --out ../report/figures    # Figs. 3-6

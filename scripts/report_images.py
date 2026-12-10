@@ -2,7 +2,10 @@
 
     python scripts/qualitative.py --root $RUNS/V2_fast --J 100 --stride 8 --n 6 --out plots \
         --dump results/qualitative_dump/J100_s8 --captures single_1_det single_2_det single_8_det burst_det temporal_det cond_det
-    python scripts/report_images.py --dump results/qualitative_dump/J100_s8 --out ../report/figures
+    python scripts/report_images.py --out ../report/figures
+
+results/qualitative_renders/J100_s8 holds the frames used here (JPEG copies of that dump, frames 1, 2, 5)
+and boxes.json, so the figures can be rebuilt without a GPU.
 
 Everything is laid out in inches on one canvas per figure, at the printed size (page width 6.9 in),
 with the report's 8 pt serif text. Writes
@@ -52,7 +55,8 @@ class Dump:
         self.meta = json.loads((self.root / "boxes.json").read_text())
 
     def image(self, frame, name):
-        return Image.open(self.root / f"f{frame}_{name}.png").convert("RGB")
+        p = self.root / f"f{frame}_{name}.png"                 # full dump; the repository keeps JPEG copies
+        return Image.open(p if p.exists() else p.with_suffix(".jpg")).convert("RGB")
 
     def boxes(self, frame, capture):
         f = self.meta["frames"][frame]
@@ -248,7 +252,7 @@ def fig_qual(d, path, rows=((1, (0, 110, 784, 600)), (2, (330, 170, 960, 564)), 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dump", default="results/qualitative_dump/J100_s8")
+    ap.add_argument("--dump", default="results/qualitative_renders/J100_s8")
     ap.add_argument("--codes", default="results/settingV2_fast/adaptive_codes.json")
     ap.add_argument("--out", default="../report/figures")
     args = ap.parse_args()
