@@ -37,18 +37,26 @@ driving video -> 8 time slots -> shutter code -> sensor noise -> U-Net decoder -
 Tested with Python 3.11, PyTorch 2.11 and torchvision 0.26 (CUDA 12.8) on Linux with a 24 GB GPU.
 
 ```bash
-python -m venv env && source env/bin/activate
+python3.11 -m venv env && source env/bin/activate
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
-
-# frame interpolation (RIFE v4.25): clone and put the v4.25 weights in its train_log/
-git clone https://github.com/hzwer/Practical-RIFE.git
-export RIFE_DIR=$PWD/Practical-RIFE
 
 export DATA=$PWD/data RUNS=$PWD/runs        # where data and trained models live
 ```
 
+Frame interpolation uses RIFE v4.25 (needed for training and evaluation, not for the tests or
+the figure scripts):
+
+```bash
+git clone https://github.com/hzwer/Practical-RIFE.git
+export RIFE_DIR=$PWD/Practical-RIFE
+```
+
+Download the **4.25** model linked in that repository's README and unzip it so that
+`Practical-RIFE/train_log/` contains `IFNet_HDv3.py` and `flownet.pkl`.
+
 Detector weights are downloaded by torchvision on first use (set `TORCH_HOME` to choose where).
+The commands below are run from this folder.
 
 ## Data
 
@@ -64,7 +72,9 @@ This writes 960 x 600 frames, annotations with track ids, and the video split us
 ## Check the installation
 
 ```bash
-pytest -q                 # unit tests: noise statistics, light normalisation, codes, losses, metrics
+pytest -q                 # 63 unit tests, about 30 s on a CPU: noise statistics, light
+                          # normalisation, codes, losses, metrics (no data or GPU needed)
+# fit one fixed batch for 200 steps (needs the data, RIFE and a GPU; a few minutes)
 python -m src.train --config configs/V2_fast/J100_temporal_det.yaml --overfit --set train.steps=200
 ```
 
@@ -92,7 +102,9 @@ Each folder of `configs/` is one grid; every file in it is one model.
 | `V2_ft`, `V2_retina`, `V2_nodec`, `V2_bigunet`, `V2_m16` | Fine-tuned detector, RetinaNet, no decoder, wider decoder, 16 slots | Fig. 6 |
 | `V2_fast_rs04`, `V2_fast_rs25`, `V2_fast_rs50` | Read and row noise x 0.4, x 2.5, x 5 | Fig. 6 |
 
-On a Slurm cluster a whole grid is submitted with (edit the paths at the top of `slurm/*.sh` first):
+On a Slurm cluster a whole grid is submitted with the command below. The job scripts source one
+environment file at a fixed path; `slurm/env.example.sh` is a template and says how to point the
+scripts at your copy.
 
 ```bash
 EVAL_ARGS="--speeds 0 2 4 8 --n_images 100000" bash slurm/submit_grid.sh V2_fast 0 configs/V2_fast/J*.yaml
