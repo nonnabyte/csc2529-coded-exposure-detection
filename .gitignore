@@ -6,3 +6,4 @@ logs/
 data/
 *.pt
 .DS_Store
+results/qualitative_dump/

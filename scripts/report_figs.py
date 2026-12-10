@@ -74,28 +74,43 @@ def mean(d, root, J, cap, s):
 
 # ---------------------------------------------------------------- motion
 def fig_motion(d, path, Js=(10, 30, 100, 300)):
-    fig, axes = plt.subplots(1, len(Js), figsize=(PAGE, 1.75))
+    """Per light level: the single exposures (thin grey, labelled by open fraction at the right),
+    their upper envelope = the best single exposure (bold black), and the captures in colour."""
+    fig, axes = plt.subplots(1, len(Js), figsize=(PAGE, 1.9))
     x = np.arange(len(STRIDES))
     for ax, J in zip(axes, Js):
-        for k in (1, 2, 4, 8):
-            ax.plot(x, [mean(d, "V2_fast", J, f"single_{k}_det", s) for s in STRIDES], "-", c=GRAYS[k], lw=1.1,
-                    marker="o", ms=2.2, zorder=2)
+        singles = {k: [mean(d, "V2_fast", J, f"single_{k}_det", s) for s in STRIDES] for k in (1, 2, 4, 8)}
+        for k, v in singles.items():
+            ax.plot(x, v, "-", c="#b9b9b9", lw=0.8, zorder=1)
+        ends = sorted(((v[-1], k) for k, v in singles.items()))          # right-end labels, pushed apart
+        span = max(max(v) for v in singles.values()) - min(min(v) for v in singles.values())
+        ypos, last = {}, -1e9
+        for yv, k in ends:
+            last = max(yv, last + 0.07 * span)
+            ypos[k] = last
+        for k in singles:
+            ax.text(x[-1] + 0.12, ypos[k], SINGLE[k], fontsize=6, color="#7a7a7a", va="center", ha="left")
+        env = np.max(np.array(list(singles.values())), axis=0)
+        ax.plot(x, env, "-", c="#111111", lw=2.0, zorder=2, solid_capstyle="round")
         for c, (_, col, mk) in MAIN.items():
             v = [d["V2_fast", J, c, s] for s in STRIDES]
             m = [np.mean(a) for a in v]
             sd = [np.std(a, ddof=1) if len(a) > 1 else 0 for a in v]
-            ax.errorbar(x, m, yerr=sd, c=col, lw=1.3, marker=mk, ms=4, mec="white", mew=0.5, capsize=1.8,
+            ax.errorbar(x, m, yerr=sd, c=col, lw=1.2, marker=mk, ms=4, mec="white", mew=0.5, capsize=1.8,
                         elinewidth=0.8, zorder=3)
         ax.set_xticks(x, [f"{s:g}" for s in STRIDES])
+        ax.set_xlim(-0.25, 3.75)
         ax.set_title(f"$J={J}$", pad=3)
         ax.set_xlabel("Motion $s$ (frame intervals)", labelpad=1.5)
         ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
         ax.margins(y=0.09)
+        ax.grid(axis="x", visible=False)
     axes[0].set_ylabel("Test mAP@50")
-    handles = [Line2D([], [], c=GRAYS[k], lw=1.1, marker="o", ms=2.2, label=f"Single, {SINGLE[k]}") for k in (1, 2, 4, 8)]
-    handles += [Line2D([], [], c=col, lw=1.3, marker=mk, ms=4, mec="white", mew=0.5, label=lab) for lab, col, mk in MAIN.values()]
-    fig.legend(handles=handles, loc="lower center", ncol=7, bbox_to_anchor=(0.5, -0.27), columnspacing=1.2, handlelength=1.6)
-    fig.subplots_adjust(wspace=0.32)
+    handles = [Line2D([], [], c="#111111", lw=2.0, label="Best single exposure"),
+               Line2D([], [], c="#b9b9b9", lw=0.8, label="Single exposures (open fraction)")]
+    handles += [Line2D([], [], c=col, lw=1.2, marker=mk, ms=4, mec="white", mew=0.5, label=lab) for lab, col, mk in MAIN.values()]
+    fig.legend(handles=handles, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.24), columnspacing=1.6, handlelength=1.8)
+    fig.subplots_adjust(wspace=0.36)
     save(fig, path)
 
 
@@ -217,7 +232,7 @@ def fig_checks(d, path, Js=(100, 300)):
         for i, (root, _) in enumerate(rows):
             for c, (_, col, mk) in MAIN.items():
                 if (root, J, c) in g:
-                    ax.plot(g[root, J, c], len(rows) - 1 - i, mk, c=col, ms=4.5, mec="white", mew=0.5, zorder=3)
+                    ax.plot(g[root, J, c], len(rows) - 1 - i, mk, c=col, ms=5.5, mec="white", mew=0.5, zorder=3)
         ax.set_yticks(range(len(rows)), [t for _, t in rows][::-1])
         ax.tick_params(axis="y", length=0, labelcolor=INK, labelsize=8)
         ax.grid(axis="x", visible=False)
