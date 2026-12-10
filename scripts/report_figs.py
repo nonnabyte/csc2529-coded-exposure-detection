@@ -5,14 +5,12 @@
 Vector PDFs at their printed size (column 3.3 in, page 6.9 in) with 8 pt serif text, so nothing
 is rescaled in LaTeX. Reads results/settingV2_checks/eval_all.csv (every run's eval rows with its
 run root), results/settingV2_motion/motion.md (paired per-blur-bin differences, main grid),
-results/settingV2_fast/adaptive_codes.json and results/qualitative/J100_s8.png. Writes
-  fig_teaser.pdf    short vs long exposure, one scene
-  fig_captures.pdf  shutter timelines of the captures compared
+and results/settingV2_fast/adaptive_codes.json. Writes
   fig_motion.pdf    test mAP@50 against motion for every capture, J = 10, 30, 100, 300
   fig_bins.pdf      learned code minus best single exposure, static vs fast objects, per J
   fig_codes.pdf     learned fixed and adaptive patterns at every light level
   fig_checks.pdf    robustness checks: capture minus best single exposure per change
-  fig_examples.pdf  what the detector sees for six captures on one frame
+The image figures (teaser, pipeline, qualitative grid) are made by scripts/report_images.py.
 """
 import argparse
 import csv
@@ -29,8 +27,6 @@ import numpy as np
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from poster_figs import panel_crops                                   # noqa: E402  (sets poster rcParams; reset below)
 
 COL, PAGE = 3.3, 6.9
 INK, MUTED, GRID, AXIS = "#191919", "#555555", "#e4e4e4", "#9a9a9a"
@@ -184,22 +180,6 @@ def fig_codes(path_json, path, Js=(10, 30, 100, 300)):
     save(fig, path)
 
 
-def fig_captures(path):
-    cols = [("Single exposure", "00111100", "1 readout; length tuned"), ("Burst", "11111111", "8 readouts"),
-            ("Random flutter", "10011001", "1 readout"), ("Learned code", "????????", "1 readout; trained"),
-            ("Adaptive code", "????????", "one code per motion range")]
-    fig, ax = plt.subplots(figsize=(PAGE, 0.72))
-    for c, (name, code, note) in enumerate(cols):
-        x = c * 13.2
-        ax.text(x + 4, 1.45, name, ha="center", va="bottom", fontweight="bold")
-        draw_code(ax, x, 0, code, gap=0.7 if name == "Burst" else 0.88)
-        ax.text(x + 4, -0.45, note, ha="center", va="top", color=MUTED, fontsize=7)
-    ax.set_xlim(-2.5, 63.3)
-    ax.set_ylim(-1.9, 2.6)
-    ax.axis("off")
-    save(fig, path)
-
-
 # ---------------------------------------------------------------- robustness checks
 CHECKS = [("V2_fast", "Reference (3 seeds)"), ("V2_ft", "Fine-tuned detector"), ("V2_retina", "RetinaNet detector"),
           ("V2_nodec", "No decoder (fine-tuned detector)"), ("V2_bigunet", "Decoder twice as wide"),
@@ -254,17 +234,6 @@ def fig_checks(d, path, Js=(100, 300)):
     return g, rows
 
 
-# ---------------------------------------------------------------- image crops
-def fig_crops(crops, picks, path, shape, figsize):
-    fig, axes = plt.subplots(*shape, figsize=figsize, squeeze=False)
-    for ax, (c, title) in zip(axes.flat, picks):
-        ax.imshow(crops[c], interpolation="lanczos")
-        ax.set_title(title, pad=2)
-        ax.axis("off")
-    fig.subplots_adjust(wspace=0.03, hspace=0.16)
-    save(fig, path)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--res", default="results")
@@ -276,14 +245,7 @@ def main():
     fig_motion(d, out / "fig_motion.pdf")
     fig_bins(res / "settingV2_motion" / "motion.md", out / "fig_bins.pdf")
     fig_codes(res / "settingV2_fast" / "adaptive_codes.json", out / "fig_codes.pdf")
-    fig_captures(out / "fig_captures.pdf")
     g, rows = fig_checks(d, out / "fig_checks.pdf")
-    crops = panel_crops(res / "qualitative" / "J100_s8.png", keep=(0.04, 0.76))
-    fig_crops(crops, [(1, "(a) Short exposure (1/8 of the frame)"), (3, "(b) Long exposure (full frame)")],
-              out / "fig_teaser.pdf", (2, 1), (COL, 3.2))
-    fig_crops(crops, [(0, "Sharp, noise-free reference"), (1, "Single exposure, 1/8"), (3, "Single exposure, 8/8"),
-                      (4, "Burst of 8"), (5, "Learned code (fixed)"), (6, "Learned code (adaptive)")],
-              out / "fig_examples.pdf", (2, 3), (PAGE, 2.5))
     for (root, t) in rows:                                   # numbers behind fig_checks, for the report's table
         print(f"{t:32s}", "  ".join(f"{c[:8]} " + "/".join(f"{g[root, J, c]:+.3f}" if (root, J, c) in g else "  -   "
                                                              for J in (100, 300)) for c in MAIN))
