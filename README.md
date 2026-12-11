@@ -135,8 +135,8 @@ From the committed result files alone (no GPU, data or trained models needed; th
 use the renders kept in `results/qualitative_renders/`):
 
 ```bash
-python scripts/report_figs.py   --out ../report/figures    # Figs. 3-6
-python scripts/report_images.py --out ../report/figures    # Figs. 1, 2, 7
+python scripts/report_figs.py   --out report_figures    # Figs. 3-6
+python scripts/report_images.py --out report_figures    # Figs. 1, 2, 7
 ```
 
 | Report item | Source |
